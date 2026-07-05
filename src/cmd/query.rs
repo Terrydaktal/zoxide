@@ -5,9 +5,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::cmd::{Query, Run};
 use crate::config;
-use crate::db::{
-    Database, Epoch, Stream, StreamOptions, TypoMatch, match_path_position, match_penalty,
-};
+use crate::db::{Database, Epoch, Stream, StreamOptions, TypoMatch, exact_match};
 use crate::error::BrokenPipeHandler;
 use crate::util::{self, Fzf, FzfChild};
 
@@ -48,10 +46,10 @@ impl Query {
                 Some(dir) => {
                     wrote_any = true;
                     seen_paths.insert(dir.path.as_ref().to_owned());
-                    let path_position = match_path_position(&dir.path, &self.keywords).unwrap_or(0);
-                    let structure = match_penalty(&dir.path, &self.keywords).unwrap_or(0);
+                    let exact = exact_match(&dir.path, &self.keywords, dir.score(now))
+                        .expect("stream yielded non-matching exact result");
                     if let Some(selection) =
-                        fzf.write_query(dir, now, 0, path_position, structure)?
+                        fzf.write_query(dir, now, exact.insertions, exact.position, exact.path_depth)?
                     {
                         break selection;
                     }
@@ -59,14 +57,29 @@ impl Query {
                 None if typo_fallback => {
                     let mut selection = None;
                     for candidate in
-                        stream.typo_matches(&self.keywords, self.exclude.as_deref(), now)
+                        stream.typo_basename_matches(&self.keywords, self.exclude.as_deref(), now)
                     {
                         if seen_paths.contains(candidate.dir.path.as_ref()) {
                             continue;
                         }
+                        seen_paths.insert(candidate.dir.path.as_ref().to_owned());
                         if let Some(selected) = fzf.write_typo(&candidate, now)? {
                             selection = Some(selected);
                             break;
+                        }
+                    }
+                    if selection.is_none() {
+                        for candidate in
+                            stream.typo_matches(&self.keywords, self.exclude.as_deref(), now)
+                        {
+                            if seen_paths.contains(candidate.dir.path.as_ref()) {
+                                continue;
+                            }
+                            seen_paths.insert(candidate.dir.path.as_ref().to_owned());
+                            if let Some(selected) = fzf.write_typo(&candidate, now)? {
+                                selection = Some(selected);
+                                break;
+                            }
                         }
                     }
                     break match selection {
@@ -128,7 +141,7 @@ impl Query {
 
         if typo_fallback {
             let basename_matches =
-                stream.typo_basename_matches(&self.keywords, self.exclude.as_deref(), now);
+                stream.typo_best_basename_matches(&self.keywords, self.exclude.as_deref(), now);
             match basename_matches.as_slice() {
                 [candidate, ..]
                     if candidate.distance <= 1
@@ -146,7 +159,7 @@ impl Query {
                 _ => {}
             }
 
-            let matches = stream.typo_matches(&self.keywords, self.exclude.as_deref(), now);
+            let matches = stream.typo_best_matches(&self.keywords, self.exclude.as_deref(), now);
             match matches.as_slice() {
                 [] => {}
                 [candidate, ..]
@@ -225,10 +238,11 @@ fn format_ambiguous_matches(matches: &[TypoMatch<'_>]) -> String {
     let mut message = String::from("ambiguous typo match");
     for candidate in matches.iter().take(5) {
         message.push_str(&format!(
-            "\n  d={} p={} m={} ratio={:.3} {}",
-            candidate.distance,
+            "\n  c={} b={} i={} p={} ratio={:.3} {}",
+            candidate.core_typo_cost,
+            candidate.internal_breaks,
+            candidate.insertions,
             candidate.path_position,
-            candidate.structure,
             candidate.ratio,
             candidate.dir.path
         ));

@@ -18,6 +18,11 @@ pub struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
+    const QUERY_FIRST_CANDIDATE_LIMIT: usize = 16;
+    const QUERY_FIRST_SCAN_LIMIT_SINGLE: usize = 128;
+    const QUERY_FIRST_SCAN_LIMIT_MULTI: usize = 64;
+    const QUERY_FIRST_EXISTING_LIMIT: usize = 4;
+
     pub fn new(db: &'a mut Database, options: StreamOptions) -> Self {
         db.sort_for_query(options.now, &options.keywords);
         let idxs = (0..db.dirs().len()).rev();
@@ -122,6 +127,82 @@ impl<'a> Stream<'a> {
         matches
     }
 
+    pub fn typo_best_matches(
+        &mut self,
+        keywords: &[String],
+        exclude_path: Option<&str>,
+        now: Epoch,
+    ) -> Vec<TypoMatch<'_>> {
+        self.typo_best_matches_inner(keywords, exclude_path, now, false)
+    }
+
+    pub fn typo_best_basename_matches(
+        &mut self,
+        keywords: &[String],
+        exclude_path: Option<&str>,
+        now: Epoch,
+    ) -> Vec<TypoMatch<'_>> {
+        self.typo_best_matches_inner(keywords, exclude_path, now, true)
+    }
+
+    fn typo_best_matches_inner(
+        &mut self,
+        keywords: &[String],
+        exclude_path: Option<&str>,
+        now: Epoch,
+        basename_only: bool,
+    ) -> Vec<TypoMatch<'_>> {
+        let Some(query) = query_from_keywords(keywords) else {
+            return Vec::new();
+        };
+        let Some(query) = typo::TypoQuery::new(&query) else {
+            return Vec::new();
+        };
+        let scan_limit = if keywords.len() >= 2 {
+            Self::QUERY_FIRST_SCAN_LIMIT_MULTI
+        } else {
+            Self::QUERY_FIRST_SCAN_LIMIT_SINGLE
+        };
+
+        let mut dirs: Vec<_> = self.db.dirs().iter().collect();
+        dirs.sort_unstable_by(|left, right| {
+            right
+                .score(now)
+                .total_cmp(&left.score(now))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+
+        let mut best = Vec::new();
+        for dir in dirs.into_iter().take(scan_limit) {
+            if Some(dir.path.as_ref()) == exclude_path {
+                continue;
+            }
+            if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
+                continue;
+            }
+            let candidate = if basename_only {
+                typo::best_basename_match_dir(&query, dir, now)
+            } else {
+                typo::best_match_dir(&query, dir, now)
+            };
+            let Some(candidate) = candidate else {
+                continue;
+            };
+            insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_CANDIDATE_LIMIT);
+        }
+
+        let mut existing = Vec::new();
+        for candidate in best {
+            if self.filter_by_exists(&candidate.dir.path) {
+                existing.push(candidate);
+                if existing.len() >= Self::QUERY_FIRST_EXISTING_LIMIT {
+                    break;
+                }
+            }
+        }
+        existing
+    }
+
     fn filter_by_base_dir(&self, path: &str) -> bool {
         match &self.options.base_dir {
             Some(base_dir) => Path::new(path).starts_with(base_dir),
@@ -148,6 +229,18 @@ impl<'a> Stream<'a> {
 
     fn filter_by_keywords(&self, path: &str) -> bool {
         match_qualities(path, &self.options.keywords).is_some()
+    }
+}
+
+fn insert_top_candidate<'a>(best: &mut Vec<TypoMatch<'a>>, candidate: TypoMatch<'a>, limit: usize) {
+    let idx = best
+        .partition_point(|current| current.cmp(&candidate).is_lt());
+    if idx >= limit {
+        return;
+    }
+    best.insert(idx, candidate);
+    if best.len() > limit {
+        best.pop();
     }
 }
 

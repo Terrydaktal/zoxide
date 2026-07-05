@@ -132,9 +132,9 @@ fn interactive_query_shows_exact_and_typo_distances() {
         .args(["query", "--interactive", "--score", "xfce4", "terminal"])
         .assert()
         .success()
-        .stdout(contains("p=0  m=0  d=0 "))
+        .stdout(contains("c=0  b=0  i=0  p=0 "))
         .stdout(contains(format!("\t{}", exact.display())))
-        .stdout(contains("p=0  m=0  d=1 "))
+        .stdout(contains("c=49 b=0  i=6  p=0 "))
         .stdout(contains(format!("\t{}", near.display())));
 }
 
@@ -171,7 +171,7 @@ fn query_typo_fallback_honors_exclude_and_base_dir() {
 }
 
 #[test]
-fn typo_fallback_uses_path_position_then_frecency_then_structure() {
+fn typo_fallback_uses_core_breaks_score_then_insertions() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
     let applications = root.path().join("home/lewis/.local/share/applications");
@@ -198,8 +198,8 @@ fn typo_fallback_uses_path_position_then_frecency_then_structure() {
         .stdout(format!(
             "{}\n{}\n{}\n",
             launcher.display(),
-            applications.display(),
-            release.display()
+            release.display(),
+            applications.display()
         ));
 }
 
@@ -225,22 +225,22 @@ fn normal_query_prefers_higher_frecency_before_path_position() {
 }
 
 #[test]
-fn normal_query_uses_lower_match_penalty_as_last_tiebreak() {
+fn normal_query_uses_shallower_path_depth_as_last_tiebreak() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
-    let lower_penalty = root.path().join("home/lewis/tasks/config");
-    let higher_penalty = root.path().join("home/lewis/tasks/redragonmouseconfig");
-    fs::create_dir_all(&lower_penalty).unwrap();
-    fs::create_dir_all(&higher_penalty).unwrap();
-    add_dir(&data_dir, &lower_penalty);
-    add_dir(&data_dir, &higher_penalty);
+    let shallower = root.path().join("home/lewis/tasks/config");
+    let deeper = root.path().join("home/lewis/tasks/cache/config");
+    fs::create_dir_all(&shallower).unwrap();
+    fs::create_dir_all(&deeper).unwrap();
+    add_dir(&data_dir, &shallower);
+    add_dir(&data_dir, &deeper);
 
     bin()
         .env("_ZO_DATA_DIR", &data_dir)
-        .args(["query", "--list", "tasks", "onfig"])
+        .args(["query", "--list", "config"])
         .assert()
         .success()
-        .stdout(format!("{}\n{}\n", lower_penalty.display(), higher_penalty.display()));
+        .stdout(format!("{}\n{}\n", shallower.display(), deeper.display()));
 }
 
 #[test]

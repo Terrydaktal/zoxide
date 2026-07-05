@@ -9,8 +9,10 @@ pub struct TypoMatch<'a> {
     pub dir: &'a Dir<'a>,
     pub distance: usize,
     pub ratio: f64,
+    pub core_typo_cost: usize,
+    pub internal_breaks: usize,
+    pub insertions: usize,
     pub path_position: usize,
-    pub structure: usize,
     inner: fuzzy_rank::path::typo::PathMatch<'a>,
 }
 
@@ -20,13 +22,15 @@ impl<'a> TypoMatch<'a> {
             dir,
             distance: inner.distance,
             ratio: inner.ratio,
+            core_typo_cost: inner.operations.core_typo_cost(),
+            internal_breaks: inner.internal_breaks,
+            insertions: inner.operations.insertions,
             path_position: inner.path_position,
-            structure: inner.structure,
             inner,
         }
     }
 
-    fn cmp(&self, other: &Self) -> Ordering {
+    pub(crate) fn cmp(&self, other: &Self) -> Ordering {
         self.inner.compare(&other.inner)
     }
 }

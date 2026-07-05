@@ -14,9 +14,7 @@ pub use crate::db::dir::{Dir, Epoch, Rank};
 pub use crate::db::stream::{Stream, StreamOptions};
 pub use crate::db::typo::TypoMatch;
 use crate::{config, util};
-pub(crate) use fuzzy_rank::path::exact::{
-    compare_exact_path_matches, exact_match, match_path_position, match_penalty,
-};
+pub(crate) use fuzzy_rank::path::exact::{compare_exact_path_matches, exact_match};
 
 #[self_referencing]
 pub struct Database {

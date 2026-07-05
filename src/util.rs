@@ -125,15 +125,15 @@ impl FzfChild {
         &mut self,
         dir: &Dir,
         now: Epoch,
-        distance: usize,
+        insertions: usize,
         path_position: usize,
-        structure: usize,
+        _path_depth: usize,
     ) -> Result<Option<String>> {
         let handle = self.0.stdin.as_mut().unwrap();
         let score = dir.score(now).clamp(0.0, 9999.0);
         match write!(
             handle,
-            "{score:>6.1} p={path_position:<2} m={structure:<2} d={distance:<2}\t{}\0",
+            "{score:>6.1} c=0  b=0  i={insertions:<2} p={path_position:<2}\t{}\0",
             dir.path
         ) {
             Ok(()) => Ok(None),
@@ -143,13 +143,21 @@ impl FzfChild {
     }
 
     pub fn write_typo(&mut self, candidate: &TypoMatch<'_>, now: Epoch) -> Result<Option<String>> {
-        self.write_query(
-            candidate.dir,
-            now,
-            candidate.distance,
+        let handle = self.0.stdin.as_mut().unwrap();
+        let score = candidate.dir.score(now).clamp(0.0, 9999.0);
+        match write!(
+            handle,
+            "{score:>6.1} c={:<2} b={:<2} i={:<2} p={:<2}\t{}\0",
+            candidate.core_typo_cost,
+            candidate.internal_breaks,
+            candidate.insertions,
             candidate.path_position,
-            candidate.structure,
-        )
+            candidate.dir.path
+        ) {
+            Ok(()) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.wait().map(Some),
+            Err(e) => Err(e).context("could not write to fzf"),
+        }
     }
 
     pub fn wait(&mut self) -> Result<String> {
