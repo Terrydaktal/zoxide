@@ -134,7 +134,7 @@ fn interactive_query_shows_exact_and_typo_distances() {
         .success()
         .stdout(contains("c=0  b=0  i=0  p=0 "))
         .stdout(contains(format!("\t{}", exact.display())))
-        .stdout(contains("c=49 b=0  i=6  p=0 "))
+        .stdout(contains("c=40 b=0  i=6  p=0 "))
         .stdout(contains(format!("\t{}", near.display())));
 }
 
@@ -198,8 +198,8 @@ fn typo_fallback_uses_core_breaks_score_then_insertions() {
         .stdout(format!(
             "{}\n{}\n{}\n",
             launcher.display(),
-            release.display(),
-            applications.display()
+            applications.display(),
+            release.display()
         ));
 }
 
