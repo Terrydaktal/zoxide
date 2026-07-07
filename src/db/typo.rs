@@ -10,9 +10,9 @@ pub struct TypoMatch<'a> {
     pub distance: usize,
     pub ratio: f64,
     pub core_typo_cost: usize,
-    pub internal_breaks: usize,
     pub insertions: usize,
-    pub path_position: usize,
+    pub segment: usize,
+    pub position: usize,
     inner: fuzzy_rank::path::typo::PathMatch<'a>,
 }
 
@@ -23,9 +23,9 @@ impl<'a> TypoMatch<'a> {
             distance: inner.distance,
             ratio: inner.ratio,
             core_typo_cost: inner.operations.core_typo_cost(),
-            internal_breaks: inner.internal_breaks,
             insertions: inner.operations.insertions,
-            path_position: inner.path_position,
+            segment: inner.segment,
+            position: inner.position,
             inner,
         }
     }

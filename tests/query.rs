@@ -132,9 +132,9 @@ fn interactive_query_shows_exact_and_typo_distances() {
         .args(["query", "--interactive", "--score", "xfce4", "terminal"])
         .assert()
         .success()
-        .stdout(contains("c=0  b=0  i=0  p=0 "))
+        .stdout(contains("c=0  s=0  p=0  i=x "))
         .stdout(contains(format!("\t{}", exact.display())))
-        .stdout(contains("c=40 b=0  i=6  p=0 "))
+        .stdout(contains("c=40 s=0  p=0  i=6 "))
         .stdout(contains(format!("\t{}", near.display())));
 }
 
@@ -204,7 +204,7 @@ fn typo_fallback_uses_core_breaks_score_then_insertions() {
 }
 
 #[test]
-fn normal_query_prefers_higher_frecency_before_path_position() {
+fn normal_query_prefers_better_path_position_before_higher_frecency() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
     let exact = root.path().join("home/lewis/tasks/config");
@@ -221,7 +221,7 @@ fn normal_query_prefers_higher_frecency_before_path_position() {
         .args(["query", "--list", "tasks", "config"])
         .assert()
         .success()
-        .stdout(format!("{}\n{}\n", suffix.display(), exact.display()));
+        .stdout(format!("{}\n{}\n", exact.display(), suffix.display()));
 }
 
 #[test]

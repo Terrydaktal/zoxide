@@ -191,7 +191,7 @@ impl Database {
                 let match2 = crate::db::exact_match(&dir2.path, keywords, dir2.score(now));
                 match (match1, match2) {
                     (Some(match1), Some(match2)) => {
-                        crate::db::compare_exact_path_matches(match1, match2).reverse()
+                        crate::db::compare_exact_path_matches(&match1, &match2, keywords).reverse()
                     }
                     // The stream iterates the sorted database in reverse, so matching entries
                     // must sort after non-matches in storage order.

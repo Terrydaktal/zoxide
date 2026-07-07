@@ -49,39 +49,33 @@ impl Query {
                     let exact = exact_match(&dir.path, &self.keywords, dir.score(now))
                         .expect("stream yielded non-matching exact result");
                     if let Some(selection) =
-                        fzf.write_query(dir, now, exact.insertions, exact.position, exact.path_depth)?
+                        fzf.write_query(
+                            dir,
+                            now,
+                            None,
+                            exact.segment,
+                            exact.position,
+                            0,
+                        )?
                     {
                         break selection;
                     }
                 }
                 None if typo_fallback => {
                     let mut selection = None;
-                    for candidate in
-                        stream.typo_basename_matches(&self.keywords, self.exclude.as_deref(), now)
-                    {
-                        if seen_paths.contains(candidate.dir.path.as_ref()) {
-                            continue;
-                        }
+                    for candidate in stream.typo_all_matches(
+                        &self.keywords,
+                        self.exclude.as_deref(),
+                        now,
+                        &seen_paths,
+                    ) {
                         seen_paths.insert(candidate.dir.path.as_ref().to_owned());
                         if let Some(selected) = fzf.write_typo(&candidate, now)? {
                             selection = Some(selected);
                             break;
                         }
                     }
-                    if selection.is_none() {
-                        for candidate in
-                            stream.typo_matches(&self.keywords, self.exclude.as_deref(), now)
-                        {
-                            if seen_paths.contains(candidate.dir.path.as_ref()) {
-                                continue;
-                            }
-                            seen_paths.insert(candidate.dir.path.as_ref().to_owned());
-                            if let Some(selected) = fzf.write_typo(&candidate, now)? {
-                                selection = Some(selected);
-                                break;
-                            }
-                        }
-                    }
+
                     break match selection {
                         Some(selection) => selection,
                         None => fzf.wait()?,
@@ -238,11 +232,11 @@ fn format_ambiguous_matches(matches: &[TypoMatch<'_>]) -> String {
     let mut message = String::from("ambiguous typo match");
     for candidate in matches.iter().take(5) {
         message.push_str(&format!(
-            "\n  c={} b={} i={} p={} ratio={:.3} {}",
+            "\n  c={} i={} s={} p={} ratio={:.3} {}",
             candidate.core_typo_cost,
-            candidate.internal_breaks,
             candidate.insertions,
-            candidate.path_position,
+            candidate.segment,
+            candidate.position,
             candidate.ratio,
             candidate.dir.path
         ));

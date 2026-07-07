@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::iter::Rev;
 use std::ops::Range;
@@ -94,20 +95,26 @@ impl<'a> Stream<'a> {
         matches
     }
 
-    pub fn typo_basename_matches(
+    pub fn typo_all_matches(
         &mut self,
         keywords: &[String],
         exclude_path: Option<&str>,
         now: Epoch,
+        seen_paths: &HashSet<String>,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = query_from_keywords(keywords) else {
+        let Some(query_str) = query_from_keywords(keywords) else {
             return Vec::new();
         };
-        let Some(query) = typo::TypoQuery::new(&query) else {
+        let Some(query) = typo::TypoQuery::new(&query_str) else {
             return Vec::new();
         };
 
-        let mut matches = Vec::new();
+        let mut merged: Vec<TypoMatch<'_>> = Vec::new();
+        let mut seen = seen_paths.clone();
+
+        // Collect basename-quality matches first, then full-path matches,
+        // inserting each into the sorted position by core_typo_cost.
+        // This ensures a single globally-sorted list regardless of match source.
         for dir in self.db.dirs() {
             if Some(dir.path.as_ref()) == exclude_path {
                 continue;
@@ -115,16 +122,38 @@ impl<'a> Stream<'a> {
             if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
                 continue;
             }
-            let Some(candidate) = typo::best_basename_match_dir(&query, dir, now) else {
+            if seen.contains(dir.path.as_ref()) {
                 continue;
-            };
-            if self.filter_by_exists(&dir.path) {
-                matches.push(candidate);
+            }
+            if let Some(candidate) = typo::best_basename_match_dir(&query, dir, now) {
+                if self.filter_by_exists(&dir.path) {
+                    seen.insert(dir.path.as_ref().to_owned());
+                    let idx = merged.partition_point(|c| c.cmp(&candidate).is_lt());
+                    merged.insert(idx, candidate);
+                }
             }
         }
 
-        typo::sort_matches(&mut matches);
-        matches
+        for dir in self.db.dirs() {
+            if Some(dir.path.as_ref()) == exclude_path {
+                continue;
+            }
+            if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
+                continue;
+            }
+            if seen.contains(dir.path.as_ref()) {
+                continue;
+            }
+            if let Some(candidate) = typo::best_match_dir(&query, dir, now) {
+                if self.filter_by_exists(&dir.path) {
+                    seen.insert(dir.path.as_ref().to_owned());
+                    let idx = merged.partition_point(|c| c.cmp(&candidate).is_lt());
+                    merged.insert(idx, candidate);
+                }
+            }
+        }
+
+        merged
     }
 
     pub fn typo_best_matches(

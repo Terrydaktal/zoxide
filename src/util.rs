@@ -125,15 +125,17 @@ impl FzfChild {
         &mut self,
         dir: &Dir,
         now: Epoch,
-        insertions: usize,
-        path_position: usize,
+        insertions: Option<usize>,
+        segment: usize,
+        position: usize,
         _path_depth: usize,
     ) -> Result<Option<String>> {
         let handle = self.0.stdin.as_mut().unwrap();
         let score = dir.score(now).clamp(0.0, 9999.0);
+        let insertions = insertions.map_or_else(|| "x".to_owned(), |value| value.to_string());
         match write!(
             handle,
-            "{score:>6.1} c=0  b=0  i={insertions:<2} p={path_position:<2}\t{}\0",
+            "{score:>6.1} c=0  s={segment:<2} p={position:<2} i={insertions:<2}\t{}\0",
             dir.path
         ) {
             Ok(()) => Ok(None),
@@ -147,11 +149,11 @@ impl FzfChild {
         let score = candidate.dir.score(now).clamp(0.0, 9999.0);
         match write!(
             handle,
-            "{score:>6.1} c={:<2} b={:<2} i={:<2} p={:<2}\t{}\0",
+            "{score:>6.1} c={:<2} s={:<2} p={:<2} i={:<2}\t{}\0",
             candidate.core_typo_cost,
-            candidate.internal_breaks,
+            candidate.segment,
+            candidate.position,
             candidate.insertions,
-            candidate.path_position,
             candidate.dir.path
         ) {
             Ok(()) => Ok(None),
