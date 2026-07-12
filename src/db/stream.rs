@@ -20,8 +20,6 @@ pub struct Stream<'a> {
 
 impl<'a> Stream<'a> {
     const QUERY_FIRST_CANDIDATE_LIMIT: usize = 16;
-    const QUERY_FIRST_SCAN_LIMIT_SINGLE: usize = 128;
-    const QUERY_FIRST_SCAN_LIMIT_MULTI: usize = 64;
     const QUERY_FIRST_EXISTING_LIMIT: usize = 4;
 
     pub fn new(db: &'a mut Database, options: StreamOptions) -> Self {
@@ -187,22 +185,10 @@ impl<'a> Stream<'a> {
         let Some(query) = typo::TypoQuery::new(&query) else {
             return Vec::new();
         };
-        let scan_limit = if keywords.len() >= 2 {
-            Self::QUERY_FIRST_SCAN_LIMIT_MULTI
-        } else {
-            Self::QUERY_FIRST_SCAN_LIMIT_SINGLE
-        };
-
-        let mut dirs: Vec<_> = self.db.dirs().iter().collect();
-        dirs.sort_unstable_by(|left, right| {
-            right
-                .score(now)
-                .total_cmp(&left.score(now))
-                .then_with(|| left.path.cmp(&right.path))
-        });
-
         let mut best = Vec::new();
-        for dir in dirs.into_iter().take(scan_limit) {
+        // Textual typo quality precedes score, so score cannot safely be used to
+        // discard candidates before fuzzy-rank has evaluated them.
+        for dir in self.db.dirs() {
             if Some(dir.path.as_ref()) == exclude_path {
                 continue;
             }

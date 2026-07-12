@@ -204,6 +204,34 @@ fn typo_fallback_uses_core_breaks_score_then_insertions() {
 }
 
 #[test]
+fn non_interactive_typo_fallback_does_not_prune_better_low_score_match() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let target = root.path().join("home/lewis/Dev/cctv");
+    fs::create_dir_all(&target).unwrap();
+    add_dir(&data_dir, &target);
+
+    let decoys = (0..129)
+        .map(|index| root.path().join(format!("home/lewis/tasks/cachyos-{index}")))
+        .collect::<Vec<_>>();
+    for decoy in &decoys {
+        fs::create_dir_all(decoy).unwrap();
+    }
+    for _ in 0..2 {
+        let mut command = bin();
+        command.env("_ZO_DATA_DIR", &data_dir).arg("add").args(&decoys);
+        command.assert().success().stdout("").stderr("");
+    }
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .args(["query", "cctx"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", target.display()));
+}
+
+#[test]
 fn normal_query_prefers_better_path_position_before_higher_frecency() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
