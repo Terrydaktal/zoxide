@@ -4,10 +4,10 @@ pub use fuzzy_rank::path::typo::TypoQuery;
 
 use crate::db::{Dir, Epoch};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TypoMatch<'a> {
     pub dir: &'a Dir<'a>,
-    pub distance: usize,
+    pub exact: bool,
     pub ratio: f64,
     pub core_typo_cost: usize,
     pub insertions: usize,
@@ -20,9 +20,9 @@ impl<'a> TypoMatch<'a> {
     fn from_path_match(dir: &'a Dir<'a>, inner: fuzzy_rank::path::typo::PathMatch<'a>) -> Self {
         Self {
             dir,
-            distance: inner.distance,
+            exact: inner.exact,
             ratio: inner.ratio,
-            core_typo_cost: inner.operations.core_typo_cost(),
+            core_typo_cost: if inner.exact { 0 } else { inner.operations.core_typo_cost() },
             insertions: inner.operations.insertions,
             segment: inner.segment,
             position: inner.position,
@@ -46,14 +46,25 @@ pub fn best_match_dir<'a>(
         .map(|candidate| TypoMatch::from_path_match(dir, candidate))
 }
 
-pub fn best_basename_match_dir<'a>(
+pub fn best_exact_match_dir<'a>(
     query: &TypoQuery,
     dir: &'a Dir<'a>,
     now: Epoch,
 ) -> Option<TypoMatch<'a>> {
     let score = dir.score(now);
     query
-        .best_basename_match(dir.path.as_ref(), score)
+        .best_exact_match(dir.path.as_ref(), score)
+        .map(|candidate| TypoMatch::from_path_match(dir, candidate))
+}
+
+pub fn best_typo_match_dir<'a>(
+    query: &TypoQuery,
+    dir: &'a Dir<'a>,
+    now: Epoch,
+) -> Option<TypoMatch<'a>> {
+    let score = dir.score(now);
+    query
+        .best_typo_match(dir.path.as_ref(), score)
         .map(|candidate| TypoMatch::from_path_match(dir, candidate))
 }
 

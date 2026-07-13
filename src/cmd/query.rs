@@ -1,11 +1,10 @@
-use std::collections::HashSet;
 use std::io::{self, Write};
 
 use anyhow::{Context, Result, bail};
 
 use crate::cmd::{Query, Run};
 use crate::config;
-use crate::db::{Database, Epoch, Stream, StreamOptions, TypoMatch, exact_match};
+use crate::db::{Database, Epoch, Stream, StreamOptions, TypoMatch};
 use crate::error::BrokenPipeHandler;
 use crate::util::{self, Fzf, FzfChild};
 
@@ -38,52 +37,18 @@ impl Query {
         typo_fallback: bool,
     ) -> Result<()> {
         let mut fzf = Self::get_fzf()?;
-        let mut wrote_any = false;
-        let mut seen_paths = HashSet::new();
-        let selection = loop {
-            match stream.next() {
-                Some(dir) if Some(dir.path.as_ref()) == self.exclude.as_deref() => continue,
-                Some(dir) => {
-                    wrote_any = true;
-                    seen_paths.insert(dir.path.as_ref().to_owned());
-                    let exact = exact_match(&dir.path, &self.keywords, dir.score(now))
-                        .expect("stream yielded non-matching exact result");
-                    if let Some(selection) =
-                        fzf.write_query(
-                            dir,
-                            now,
-                            None,
-                            exact.segment,
-                            exact.position,
-                            0,
-                        )?
-                    {
-                        break selection;
-                    }
-                }
-                None if typo_fallback => {
-                    let mut selection = None;
-                    for candidate in stream.typo_all_matches(
-                        &self.keywords,
-                        self.exclude.as_deref(),
-                        now,
-                        &seen_paths,
-                    ) {
-                        seen_paths.insert(candidate.dir.path.as_ref().to_owned());
-                        if let Some(selected) = fzf.write_typo(&candidate, now)? {
-                            selection = Some(selected);
-                            break;
-                        }
-                    }
-
-                    break match selection {
-                        Some(selection) => selection,
-                        None => fzf.wait()?,
-                    };
-                }
-                None if wrote_any => break fzf.wait()?,
-                None => break fzf.wait()?,
+        let mut selection = None;
+        for candidate in
+            stream.path_matches(&self.keywords, self.exclude.as_deref(), now, typo_fallback)
+        {
+            if let Some(selected) = fzf.write_typo(&candidate, now)? {
+                selection = Some(selected);
+                break;
             }
+        }
+        let selection = match selection {
+            Some(selection) => selection,
+            None => fzf.wait()?,
         };
 
         if self.score {
@@ -98,80 +63,48 @@ impl Query {
 
     fn query_list(&self, stream: &mut Stream, now: Epoch, typo_fallback: bool) -> Result<()> {
         let handle = &mut io::stdout().lock();
-        let mut wrote_any = false;
-        while let Some(dir) = stream.next() {
-            if Some(dir.path.as_ref()) == self.exclude.as_deref() {
-                continue;
-            }
-            let dir = if self.score { dir.display().with_score(now) } else { dir.display() };
+        for candidate in stream.path_fallback_matches(
+            &self.keywords,
+            self.exclude.as_deref(),
+            now,
+            typo_fallback,
+        )
+        {
+            let dir = if self.score {
+                candidate.dir.display().with_score(now)
+            } else {
+                candidate.dir.display()
+            };
             writeln!(handle, "{dir}").pipe_exit("stdout")?;
-            wrote_any = true;
-        }
-
-        if !wrote_any && typo_fallback {
-            for candidate in stream.typo_matches(&self.keywords, self.exclude.as_deref(), now) {
-                let dir = if self.score {
-                    candidate.dir.display().with_score(now)
-                } else {
-                    candidate.dir.display()
-                };
-                writeln!(handle, "{dir}").pipe_exit("stdout")?;
-            }
         }
         Ok(())
     }
 
     fn query_first(&self, stream: &mut Stream, now: Epoch, typo_fallback: bool) -> Result<()> {
         let handle = &mut io::stdout();
-        let mut excluded_only = false;
-        while let Some(dir) = stream.next() {
-            if Some(dir.path.as_ref()) == self.exclude.as_deref() {
-                excluded_only = true;
-                continue;
+        let matches =
+            stream.path_best_matches(&self.keywords, self.exclude.as_deref(), now, typo_fallback);
+        match matches.as_slice() {
+            [] => {}
+            [candidate, ..]
+                if !candidate.exact
+                    && matches.get(1).is_some_and(|next| is_ambiguous(candidate, next)) =>
+            {
+                bail!("{}", format_ambiguous_matches(&matches));
             }
-            let dir = if self.score { dir.display().with_score(now) } else { dir.display() };
-            return writeln!(handle, "{dir}").pipe_exit("stdout");
-        }
-
-        if typo_fallback {
-            let basename_matches =
-                stream.typo_best_basename_matches(&self.keywords, self.exclude.as_deref(), now);
-            match basename_matches.as_slice() {
-                [candidate, ..]
-                    if candidate.distance <= 1
-                        && !basename_matches
-                            .get(1)
-                            .is_some_and(|next| is_ambiguous(candidate, next)) =>
-                {
-                    let dir = if self.score {
-                        candidate.dir.display().with_score(now)
-                    } else {
-                        candidate.dir.display()
-                    };
-                    return writeln!(handle, "{dir}").pipe_exit("stdout");
-                }
-                _ => {}
-            }
-
-            let matches = stream.typo_best_matches(&self.keywords, self.exclude.as_deref(), now);
-            match matches.as_slice() {
-                [] => {}
-                [candidate, ..]
-                    if matches.get(1).is_some_and(|next| is_ambiguous(candidate, next)) =>
-                {
-                    bail!("{}", format_ambiguous_matches(&matches));
-                }
-                [candidate, ..] => {
-                    let dir = if self.score {
-                        candidate.dir.display().with_score(now)
-                    } else {
-                        candidate.dir.display()
-                    };
-                    return writeln!(handle, "{dir}").pipe_exit("stdout");
-                }
+            [candidate, ..] => {
+                let dir = if self.score {
+                    candidate.dir.display().with_score(now)
+                } else {
+                    candidate.dir.display()
+                };
+                return writeln!(handle, "{dir}").pipe_exit("stdout");
             }
         }
+        drop(matches);
 
+        let excluded_only = self.exclude.is_some()
+            && !stream.path_best_matches(&self.keywords, None, now, typo_fallback).is_empty();
         if excluded_only {
             bail!("you are already in the only match")
         } else {
@@ -181,7 +114,6 @@ impl Query {
 
     fn get_stream<'a>(&self, db: &'a mut Database, now: Epoch) -> Result<Stream<'a>> {
         let mut options = StreamOptions::new(now)
-            .with_keywords(self.keywords.iter().map(|s| s.as_str()))
             .with_exclude(config::exclude_dirs()?)
             .with_base_dir(self.base_dir.clone());
         if !self.all {

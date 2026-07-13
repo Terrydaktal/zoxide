@@ -2,7 +2,6 @@ mod dir;
 mod stream;
 pub(crate) mod typo;
 
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -14,7 +13,6 @@ pub use crate::db::dir::{Dir, Epoch, Rank};
 pub use crate::db::stream::{Stream, StreamOptions};
 pub use crate::db::typo::TypoMatch;
 use crate::{config, util};
-pub(crate) use fuzzy_rank::path::exact::{compare_exact_path_matches, exact_match};
 
 #[self_referencing]
 pub struct Database {
@@ -179,26 +177,6 @@ impl Database {
         self.with_dirs_mut(|dirs| {
             dirs.sort_unstable_by(|dir1: &Dir, dir2: &Dir| {
                 dir1.score(now).total_cmp(&dir2.score(now))
-            })
-        });
-        self.with_dirty_mut(|dirty| *dirty = true);
-    }
-
-    pub fn sort_for_query(&mut self, now: Epoch, keywords: &[String]) {
-        self.with_dirs_mut(|dirs| {
-            dirs.sort_unstable_by(|dir1: &Dir, dir2: &Dir| {
-                let match1 = crate::db::exact_match(&dir1.path, keywords, dir1.score(now));
-                let match2 = crate::db::exact_match(&dir2.path, keywords, dir2.score(now));
-                match (match1, match2) {
-                    (Some(match1), Some(match2)) => {
-                        crate::db::compare_exact_path_matches(&match1, &match2, keywords).reverse()
-                    }
-                    // The stream iterates the sorted database in reverse, so matching entries
-                    // must sort after non-matches in storage order.
-                    (Some(_), None) => Ordering::Greater,
-                    (None, Some(_)) => Ordering::Less,
-                    (None, None) => dir1.path.cmp(&dir2.path),
-                }
             })
         });
         self.with_dirty_mut(|dirty| *dirty = true);

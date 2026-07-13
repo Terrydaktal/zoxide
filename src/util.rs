@@ -10,7 +10,7 @@ use std::{env, mem};
 use anyhow::anyhow;
 use anyhow::{Context, Result, bail};
 
-use crate::db::{Dir, Epoch, TypoMatch};
+use crate::db::{Epoch, TypoMatch};
 use crate::error::SilentExit;
 
 pub const SECOND: Epoch = 1;
@@ -18,7 +18,6 @@ pub const MINUTE: Epoch = 60 * SECOND;
 pub const HOUR: Epoch = 60 * MINUTE;
 pub const DAY: Epoch = 24 * HOUR;
 pub const WEEK: Epoch = 7 * DAY;
-pub const MONTH: Epoch = 30 * DAY;
 
 pub struct Fzf(Command);
 
@@ -121,29 +120,6 @@ impl Fzf {
 pub struct FzfChild(Child);
 
 impl FzfChild {
-    pub fn write_query(
-        &mut self,
-        dir: &Dir,
-        now: Epoch,
-        insertions: Option<usize>,
-        segment: usize,
-        position: usize,
-        _path_depth: usize,
-    ) -> Result<Option<String>> {
-        let handle = self.0.stdin.as_mut().unwrap();
-        let score = dir.score(now).clamp(0.0, 9999.0);
-        let insertions = insertions.map_or_else(|| "x".to_owned(), |value| value.to_string());
-        match write!(
-            handle,
-            "{score:>6.1} c=0  s={segment:<2} p={position:<2} i={insertions:<2}\t{}\0",
-            dir.path
-        ) {
-            Ok(()) => Ok(None),
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.wait().map(Some),
-            Err(e) => Err(e).context("could not write to fzf"),
-        }
-    }
-
     pub fn write_typo(&mut self, candidate: &TypoMatch<'_>, now: Epoch) -> Result<Option<String>> {
         let handle = self.0.stdin.as_mut().unwrap();
         let score = candidate.dir.score(now).clamp(0.0, 9999.0);
@@ -403,10 +379,4 @@ pub fn resolve_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     }
 
     Ok(stack.iter().collect())
-}
-
-/// Convert a string to lowercase, with a fast path for ASCII strings.
-pub fn to_lowercase(s: impl AsRef<str>) -> String {
-    let s = s.as_ref();
-    if s.is_ascii() { s.to_ascii_lowercase() } else { s.to_lowercase() }
 }

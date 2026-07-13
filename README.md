@@ -78,72 +78,64 @@ Read more about the matching algorithm [here][algorithm-matching].
 
 ### Query ranking and display
 
-`zoxide query`, `z`, and `zi` now have three related but distinct orderings:
+`zoxide query`, `z`, and `zi` use one exact-first path matcher and one globally
+comparable result type. Non-interactive queries evaluate the exact class across
+the database first. If that class contains any usable result, they rank only
+those results and never calculate typo distance. Typo matching is a true fallback
+that runs only when the exact class is empty. `zi` evaluates both classes because
+its purpose is to display all selectable results. Disabling typo fallback with
+`_ZO_TYPO_FALLBACK=0` disables typo recovery without disabling exact matching.
 
-1. Normal query ranking, used whenever the built-in matcher finds results.
-2. Typo fallback ranking, used only after the normal matcher finds no usable result.
-3. Interactive display columns, which show the ranking inputs without changing the actual sort order.
+All path matches use one eleven-stage ordering:
 
-Normal query ranking is applied in this order:
+1. `[PATH.MATCH_CLASS]` Match class: exact before typo.
+2. `[CORE.EXACT_PHRASE_COUNT]` Exact whole-query phrase presence, preferred, within one path component.
+3. `[CORE.EXACT_RUN_VECTOR]` Exact contiguous query-token run vector, descending and lexicographic.
+4. `[CORE.EXACT_COVERAGE]` Exact distinct query-token coverage, descending.
+5. `[CORE.TYPO_COST]` Weighted core typo cost `c`, ascending; exact matches have `c=0`.
+6. `[PATH.SEGMENT]` `segment`, ascending.
+7. `[PATH.POSITION]` `position`, ascending.
+8. `[CORE.SCORE_DESC]` Frecency score, descending.
+9. `[CORE.OPERATIONS.INSERTIONS]` `insertions`, ascending.
+10. `[PATH.DEPTH]` Path depth, ascending.
+11. `[CORE.KEY_ASC]` Path string, ascending.
 
-1. Frecency score, descending.
-2. Path-position score `p`, ascending.
-   - `p=0` means a match at the start of a basename token.
-   - `p=1` means a match at the end of a basename token.
-   - `p=2` means a match in the middle of a basename token.
-   - `p=3`, `p=4`, and `p=5` repeat the same start/end/middle ladder for the parent directory, then `6` and above continue outward toward higher ancestors.
-3. Structural penalty `m`, ascending.
-4. Path string as the final deterministic tie-break.
+Each bracketed name identifies the fuzzy-rank code implementing that stage.
+Repeated names in other adaptors mean the implementation is genuinely shared.
 
-For multi-token normal queries, zoxide matches the keywords from right to left through the path and then sums the per-token penalties:
+These are strict lexicographic pipelines, not independently weighted scores.
+Each stage partitions only candidates tied at every preceding stage; a later key
+cannot compensate for a worse earlier key. Comparison code accesses subordinate
+keys only when the preceding keys compare equal. Non-interactive matching skips
+the entire typo alignment stage when the exact partition is non-empty. Metrics
+emitted together by one required typo alignment are retained rather than
+recomputing that alignment once per key.
 
-- `p` is the sum of each matched token's path-position class.
-- `m` is the sum of the extra structural characters around each matched token span.
-- `d` is `0` because typo fallback was not used.
+The path-specific keys mean:
 
-Examples:
+- `segment` is `0` for the basename, `1` for its parent, `2` for the next
+  parent, and so on. Multi-token matches average their matched segment values.
+- `position` is `0` at the start of a matched segment token, `1` at its end,
+  and `2` in its middle. Multi-token matches sum their position values.
+- `insertions` is candidate-side text not covered by the selected match.
+- `c` is the shared weighted typo cost. Exact matches always display `c=0`.
+- Exact phrase runs use token-prefix exactness and never cross a path separator.
+- Exact distinct coverage can collect query tokens from different path components.
 
-- `ap laun` matching `applicationlauncher` in the basename start gives a low `p` because both tokens match early in the basename.
-- `tasks onfig` matching `tasks/config` gives `m=2` because the two matches leave one unmatched structural character around each matched span.
-
-Typo fallback ranking is only considered after the normal matcher fails, and is applied in this order:
-
-Typo fallback compares each query against full paths, path components, tokenized components, and short token alignments. For single-token queries, it also tries variants with one inserted separator so missing-space typos such as `applaunch` can match `applicationlauncher`; this is intentionally limited to one inserted separator to avoid a large per-entry search.
-
-In first-result mode, `zoxide query` and `z` first run a faster basename-only typo pass. If that pass finds a strong unambiguous basename or basename-token match with `d <= 1`, it returns that result immediately. Otherwise, zoxide falls back to the full typo ranking below.
-
-1. Typo distance `d`, ascending.
-2. Operation profile, ascending, as an internal tie-break for equal `d`.
-   - fewer substitutions
-   - then fewer insert/delete operations
-   - then fewer transpositions
-3. Normalized typo ratio, ascending.
-4. Path-position score `p`, ascending.
-5. Frecency score, descending.
-6. Structural penalty `m`, ascending.
-7. Path depth, ascending.
-8. Path string, ascending.
-
-For multi-token typo queries, zoxide tries several path-shaped match variants and keeps the best one. When that best variant uses more than one token:
-
-- `d` is the total bounded Damerau-Levenshtein edit cost summed across the chosen token-to-token matches.
-- `p` is the sum of the per-token path-position classes for those chosen matches.
-- `m` is the sum of the per-token structural penalties for those chosen matches.
-
-So for both exact and typo ranking, `p`, `m`, and multi-token `d` are additive totals over the chosen token alignment, not per-query maxima and not independent per-column displays.
+First-result queries scan eligible database entries through this staged ordering,
+retain only a bounded top-result shortlist, and defer filesystem existence checks
+until after ranking. Interactive and list modes use the same comparator, while
+only interactive mode combines exact and typo classes.
 
 Interactive `zi` / `cdi` rows are displayed as:
 
 ```text
-<frecency> p=<path score> m=<structural penalty> d=<typo distance> <path>
+<frecency> c=<core cost> s=<segment> p=<position> i=<insertions> <path>
 ```
 
-- `p`, `m`, and `d` are shown as separate columns.
-- For multi-token queries, those displayed numbers are the summed totals described above.
-- The display order is frecency, then `p`, then `m`, then `d`.
-- The actual sort order remains the hierarchy described above.
-- For normal matches, `d=0` means typo fallback was not needed.
-- For typo fallback matches, `d` shows the bounded Damerau-Levenshtein-based edit cost, while `p` and `m` show the positional and structural totals of the chosen best match shape.
+- `s`, `p`, and `i` expose the path-specific ranking inputs.
+- The display order does not change the comparator hierarchy above.
+- Exact rows show `c=0`; typo rows show their weighted core cost.
 
 ## Installation
 
