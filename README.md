@@ -78,30 +78,33 @@ Read more about the matching algorithm [here][algorithm-matching].
 
 ### Query ranking and display
 
-`zoxide query`, `z`, and `zi` use one exact-first path matcher and one globally
-comparable result type. Non-interactive queries evaluate the exact class across
-the database first. If that class contains any usable result, they rank only
-those results and never calculate typo distance. Typo matching is a true fallback
-that runs only when the exact class is empty. `zi` evaluates both classes because
-its purpose is to display all selectable results. Disabling typo fallback with
+`zoxide query`, `z`, and `zi` use the unified `fuzzy-rank::path::typo` adaptor
+and one globally comparable result type. Non-interactive queries evaluate its
+exact fast path across the database first. If it contains any usable result,
+they rank only those results and never calculate typo distance. Typo matching
+is a true fallback that runs only when the exact result set is empty. `zi`
+evaluates both result sets because its purpose is to display all selectable
+results.
 `_ZO_TYPO_FALLBACK=0` disables typo recovery without disabling exact matching.
 
 All path matches use one eleven-stage ordering:
 
-1. `[PATH.MATCH_CLASS]` Match class: exact before typo.
-2. `[CORE.EXACT_PHRASE_COUNT]` Exact whole-query phrase presence, preferred, within one path component.
-3. `[CORE.EXACT_RUN_VECTOR]` Exact contiguous query-token run vector, descending and lexicographic.
-4. `[CORE.EXACT_COVERAGE]` Exact distinct query-token coverage, descending.
-5. `[CORE.TYPO_COST]` Weighted core typo cost `c`, ascending; exact matches have `c=0`.
-6. `[PATH.SEGMENT]` `segment`, ascending.
-7. `[PATH.POSITION]` `position`, ascending.
+1. `[CORE.EXACT_PHRASE_PRESENT]` Exact whole-query phrase presence, preferred, within one path component.
+2. `[CORE.EXACT_SUBPHRASE_COUNTS_VECTOR]` Exact proper contiguous query-token subphrase-presence vector, descending and lexicographic.
+3. `[CORE.EXACT_COVERAGE]` Exact distinct query-token coverage, descending.
+4. `[CORE.TYPO_COST_VECTOR]` Per-query-token weighted typo costs, worst cost first.
+5. `[CORE.ORDER_VIOLATION_DISTANCE]` Query-to-candidate token assignment inversion count, ascending.
+6. `[PATH.SEGMENT_VECTOR]` Segment-count vector, descending and lexicographic.
+7. `[CORE.POSITION_VECTOR_SIMPLE]` Whole-or-prefix/suffix/middle count vector, descending and lexicographic.
 8. `[CORE.SCORE_DESC]` Frecency score, descending.
-9. `[CORE.OPERATIONS.INSERTIONS]` `insertions`, ascending.
+9. `[CORE.INSERTION_VECTOR]` Per-query-token insertion counts, worst count first.
 10. `[PATH.DEPTH]` Path depth, ascending.
 11. `[CORE.KEY_ASC]` Path string, ascending.
 
 Each bracketed name identifies the fuzzy-rank code implementing that stage.
-Repeated names in other adaptors mean the implementation is genuinely shared.
+`TypoMatch.exact` is retained as result provenance for the exact fallback and
+ambiguity policy; it is not an additional sort key. Repeated names in other
+adaptors mean the implementation is genuinely shared.
 
 These are strict lexicographic pipelines, not independently weighted scores.
 Each stage partitions only candidates tied at every preceding stage; a later key
@@ -125,7 +128,7 @@ The path-specific keys mean:
 First-result queries scan eligible database entries through this staged ordering,
 retain only a bounded top-result shortlist, and defer filesystem existence checks
 until after ranking. Interactive and list modes use the same comparator, while
-only interactive mode combines exact and typo classes.
+only interactive mode combines exact and typo result sets.
 
 Interactive `zi` / `cdi` rows are displayed as:
 

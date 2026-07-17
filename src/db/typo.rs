@@ -10,9 +10,9 @@ pub struct TypoMatch<'a> {
     pub exact: bool,
     pub ratio: f64,
     pub core_typo_cost: usize,
-    pub insertions: usize,
-    pub segment: usize,
-    pub position: usize,
+    pub insertions: Vec<usize>,
+    pub segment: Vec<usize>,
+    pub position: [usize; 3],
     inner: fuzzy_rank::path::typo::PathMatch<'a>,
 }
 
@@ -23,8 +23,8 @@ impl<'a> TypoMatch<'a> {
             exact: inner.exact,
             ratio: inner.ratio,
             core_typo_cost: if inner.exact { 0 } else { inner.operations.core_typo_cost() },
-            insertions: inner.operations.insertions,
-            segment: inner.segment,
+            insertions: inner.insertions.aligned().to_vec(),
+            segment: inner.segment.clone(),
             position: inner.position,
             inner,
         }

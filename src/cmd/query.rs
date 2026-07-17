@@ -164,7 +164,7 @@ fn format_ambiguous_matches(matches: &[TypoMatch<'_>]) -> String {
     let mut message = String::from("ambiguous typo match");
     for candidate in matches.iter().take(5) {
         message.push_str(&format!(
-            "\n  c={} i={} s={} p={} ratio={:.3} {}",
+            "\n  c={} i={:?} s={:?} p={:?} ratio={:.3} {}",
             candidate.core_typo_cost,
             candidate.insertions,
             candidate.segment,

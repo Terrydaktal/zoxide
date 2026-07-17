@@ -132,9 +132,9 @@ fn interactive_query_shows_exact_and_typo_distances() {
         .args(["query", "--interactive", "--score", "xfce4", "terminal"])
         .assert()
         .success()
-        .stdout(contains("c=0  s=0  p=0  i=0 "))
+        .stdout(contains("c=0  s=[2] p=[2, 0, 0] i=[0, 0]"))
         .stdout(contains(format!("\t{}", exact.display())))
-        .stdout(contains("c=4  s=0  p=0  i=0 "))
+        .stdout(contains("c=4  s=[2] p=[2, 0, 0] i=[0, 0]"))
         .stdout(contains(format!("\t{}", near.display())));
 }
 
@@ -327,7 +327,7 @@ fn query_typo_fallback_ignores_missing_paths_unless_all_is_set() {
 }
 
 #[test]
-fn non_interactive_query_stops_at_the_exact_match_class() {
+fn non_interactive_query_stops_before_typo_fallback_when_exact_results_exist() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
     let basename = root.path().join("home/lewis/Dev/applicationlauncher");

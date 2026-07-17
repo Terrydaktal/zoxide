@@ -125,7 +125,7 @@ impl FzfChild {
         let score = candidate.dir.score(now).clamp(0.0, 9999.0);
         match write!(
             handle,
-            "{score:>6.1} c={:<2} s={:<2} p={:<2} i={:<2}\t{}\0",
+            "{score:>6.1} c={:<2} s={:?} p={:?} i={:?}\t{}\0",
             candidate.core_typo_cost,
             candidate.segment,
             candidate.position,
