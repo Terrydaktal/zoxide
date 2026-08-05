@@ -136,6 +136,15 @@ Interactive `zi` / `cdi` rows are displayed as:
 <frecency> c=<core cost> s=<segment> p=<position> i=<insertions> <path>
 ```
 
+Interactive queries do not preflight every database path with filesystem metadata
+before opening the picker. This prevents a cold HDD containing an old directory
+entry from delaying the initial results. The selected path is validated after
+selection unless `--all` was requested; non-interactive queries retain their
+existing-path filtering before printing results. A non-interactive query probes
+ranked candidates only until it finds its first existing winner. Lower-ranked
+candidates retained for typo-ambiguity comparison are not probed, so an unrelated
+cold drive does not spin up merely to validate unused alternatives.
+
 - `s`, `p`, and `i` expose the path-specific ranking inputs.
 - The display order does not change the comparator hierarchy above.
 - Exact rows show `c=0`; typo rows show their weighted core cost.

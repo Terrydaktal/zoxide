@@ -63,7 +63,8 @@ impl<'a> Stream<'a> {
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = query_from_keywords(keywords).and_then(|query| typo::TypoQuery::new(&query))
+        let Some(query) =
+            query_from_keywords(keywords).and_then(|query| typo::TypoQuery::new(&query))
         else {
             return Vec::new();
         };
@@ -154,10 +155,13 @@ impl<'a> Stream<'a> {
     }
 
     fn existing_best<'b>(&self, best: Vec<TypoMatch<'b>>) -> Vec<TypoMatch<'b>> {
-        best.into_iter()
-            .filter(|candidate| self.filter_by_exists(&candidate.dir.path))
-            .take(Self::QUERY_FIRST_EXISTING_LIMIT)
-            .collect()
+        let Some(first_existing) =
+            best.iter().position(|candidate| self.filter_by_exists(&candidate.dir.path))
+        else {
+            return Vec::new();
+        };
+
+        best.into_iter().skip(first_existing).take(Self::QUERY_FIRST_EXISTING_LIMIT).collect()
     }
 
     fn filter_by_base_dir(&self, path: &str) -> bool {
@@ -176,6 +180,10 @@ impl<'a> Stream<'a> {
             return true;
         }
 
+        self.path_exists(path)
+    }
+
+    pub fn path_exists(&self, path: &str) -> bool {
         // The logic here is reversed - if we resolve symlinks when adding entries to
         // the database, we should not return symlinks when querying from
         // the database.

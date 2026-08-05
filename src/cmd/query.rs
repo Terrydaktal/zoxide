@@ -51,12 +51,17 @@ impl Query {
             None => fzf.wait()?,
         };
 
+        let selected_row = selection.lines().next().context("could not read selection from fzf")?;
+        let (_, selected_path) =
+            selected_row.split_once('\t').context("could not read selection from fzf")?;
+        if !self.all && !stream.path_exists(selected_path) {
+            bail!("selected directory no longer exists: {selected_path}");
+        }
+
         if self.score {
             print!("{selection}");
         } else {
-            let (_, path) =
-                selection.split_once('\t').context("could not read selection from fzf")?;
-            print!("{path}");
+            print!("{selected_path}");
         }
         Ok(())
     }
@@ -68,8 +73,7 @@ impl Query {
             self.exclude.as_deref(),
             now,
             typo_fallback,
-        )
-        {
+        ) {
             let dir = if self.score {
                 candidate.dir.display().with_score(now)
             } else {
@@ -118,7 +122,12 @@ impl Query {
             .with_base_dir(self.base_dir.clone());
         if !self.all {
             let resolve_symlinks = config::resolve_symlinks();
-            options = options.with_exists(true).with_resolve_symlinks(resolve_symlinks);
+            options = options.with_resolve_symlinks(resolve_symlinks);
+            // Interactive mode streams database-ranked rows to fzf without probing every
+            // candidate on disk. This keeps a cold data drive from delaying the picker.
+            if !self.interactive {
+                options = options.with_exists(true);
+            }
         }
 
         let stream = Stream::new(db, options);
