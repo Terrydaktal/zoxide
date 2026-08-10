@@ -171,7 +171,7 @@ fn query_typo_fallback_honors_exclude_and_base_dir() {
 }
 
 #[test]
-fn typo_fallback_uses_core_breaks_score_then_insertions() {
+fn typo_fallback_uses_alignment_segment_score_then_insertions() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
     let applications = root.path().join("home/lewis/.local/share/applications");
@@ -287,16 +287,14 @@ fn short_query_with_mixed_matches_does_not_panic() {
     add_dir(&data_dir, &lower_score_match);
     add_dir(&data_dir, &non_match);
 
-    bin()
-        .env("_ZO_DATA_DIR", &data_dir)
-        .args(["query", "--list", "p"])
-        .assert()
-        .success()
-        .stdout(format!(
-            "{}\n{}\n",
+    bin().env("_ZO_DATA_DIR", &data_dir).args(["query", "--list", "p"]).assert().success().stdout(
+        format!(
+            "{}\n{}\n{}\n",
             higher_score_match.display(),
-            lower_score_match.display()
-        ));
+            lower_score_match.display(),
+            non_match.display()
+        ),
+    );
 }
 
 #[test]
@@ -342,7 +340,7 @@ fn non_interactive_query_stops_before_typo_fallback_when_exact_results_exist() {
         .args(["query", "--list", "ap", "laun"])
         .assert()
         .success()
-        .stdout(format!("{}\n", basename.display()));
+        .stdout(format!("{}\n{}\n", basename.display(), nested.display()));
 
     bin()
         .env("_ZO_DATA_DIR", &data_dir)
@@ -350,5 +348,5 @@ fn non_interactive_query_stops_before_typo_fallback_when_exact_results_exist() {
         .args(["query", "--list", "ap", "laun"])
         .assert()
         .success()
-        .stdout(format!("{}\n", basename.display()));
+        .stdout(format!("{}\n{}\n", basename.display(), nested.display()));
 }

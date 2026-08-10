@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
 
+use fuzzy_rank::path::PreparedPath;
+use fuzzy_rank::path::typo::PathMatchScratch;
 pub use fuzzy_rank::path::typo::TypoQuery;
 
 use crate::db::{Dir, Epoch};
@@ -57,6 +59,18 @@ pub fn best_exact_match_dir<'a>(
         .map(|candidate| TypoMatch::from_path_match(dir, candidate))
 }
 
+pub fn best_exact_match_prepared_dir<'a>(
+    query: &TypoQuery,
+    dir: &'a Dir<'a>,
+    prepared: &PreparedPath<'a>,
+    now: Epoch,
+) -> Option<TypoMatch<'a>> {
+    let score = dir.score(now);
+    query
+        .best_exact_match_prepared(prepared, score)
+        .map(|candidate| TypoMatch::from_path_match(dir, candidate))
+}
+
 pub fn best_typo_match_dir<'a>(
     query: &TypoQuery,
     dir: &'a Dir<'a>,
@@ -66,6 +80,22 @@ pub fn best_typo_match_dir<'a>(
     query
         .best_typo_match(dir.path.as_ref(), score)
         .map(|candidate| TypoMatch::from_path_match(dir, candidate))
+}
+
+pub fn best_typo_match_prepared_dir<'a>(
+    query: &TypoQuery,
+    dir: &'a Dir<'a>,
+    prepared: &PreparedPath<'a>,
+    now: Epoch,
+    scratch: &mut PathMatchScratch,
+) -> Option<TypoMatch<'a>> {
+    let score = dir.score(now);
+    let candidate = if query.token_count() == 1 {
+        query.best_typo_match_prepared_without_exact(prepared, score, scratch)
+    } else {
+        query.best_typo_match_prepared_with_scratch(prepared, score, scratch)
+    }?;
+    Some(TypoMatch::from_path_match(dir, candidate))
 }
 
 pub fn sort_matches(matches: &mut [TypoMatch<'_>]) {

@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::Path;
 
-use fuzzy_rank::path::typo::query_from_keywords;
 use glob::Pattern;
 
 use crate::db::typo::{self, TypoMatch};
@@ -27,11 +26,8 @@ impl<'a> Stream<'a> {
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = query_from_keywords(keywords) else {
-            return Vec::new();
-        };
-        let Some(query) =
-            typo::TypoQuery::new(&query).map(|query| query.with_typo_fallback(allow_typos))
+        let Some(query) = typo::TypoQuery::from_keywords(keywords)
+            .map(|query| query.with_typo_fallback(allow_typos))
         else {
             return Vec::new();
         };
@@ -63,9 +59,7 @@ impl<'a> Stream<'a> {
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) =
-            query_from_keywords(keywords).and_then(|query| typo::TypoQuery::new(&query))
-        else {
+        let Some(query) = typo::TypoQuery::from_keywords(keywords) else {
             return Vec::new();
         };
 
@@ -77,10 +71,10 @@ impl<'a> Stream<'a> {
             {
                 continue;
             }
-            if let Some(candidate) = typo::best_exact_match_dir(&query, dir, now) {
-                if self.filter_by_exists(&dir.path) {
-                    exact.push(candidate);
-                }
+            if let Some(candidate) = typo::best_exact_match_dir(&query, dir, now)
+                && self.filter_by_exists(&dir.path)
+            {
+                exact.push(candidate);
             }
         }
         if !exact.is_empty() || !allow_typos {
@@ -96,10 +90,10 @@ impl<'a> Stream<'a> {
             {
                 continue;
             }
-            if let Some(candidate) = typo::best_typo_match_dir(&query, dir, now) {
-                if self.filter_by_exists(&dir.path) {
-                    typos.push(candidate);
-                }
+            if let Some(candidate) = typo::best_typo_match_dir(&query, dir, now)
+                && self.filter_by_exists(&dir.path)
+            {
+                typos.push(candidate);
             }
         }
         typo::sort_matches(&mut typos);
@@ -113,21 +107,22 @@ impl<'a> Stream<'a> {
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = query_from_keywords(keywords) else {
+        let Some(query) = typo::TypoQuery::from_keywords(keywords) else {
             return Vec::new();
         };
-        let Some(query) = typo::TypoQuery::new(&query) else {
-            return Vec::new();
-        };
+        let dirs = self.db.dirs();
+        let prepared_paths =
+            dirs.iter().map(|dir| query.prepare_path(dir.path.as_ref())).collect::<Vec<_>>();
         let mut best = Vec::new();
-        for dir in self.db.dirs() {
+        for (dir, prepared) in dirs.iter().zip(&prepared_paths) {
             if Some(dir.path.as_ref()) == exclude_path {
                 continue;
             }
             if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
                 continue;
             }
-            let Some(candidate) = typo::best_exact_match_dir(&query, dir, now) else {
+            let Some(candidate) = typo::best_exact_match_prepared_dir(&query, dir, prepared, now)
+            else {
                 continue;
             };
             insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_CANDIDATE_LIMIT);
@@ -139,14 +134,17 @@ impl<'a> Stream<'a> {
         }
 
         let mut best = Vec::new();
-        for dir in self.db.dirs() {
+        let mut scratch = fuzzy_rank::path::typo::PathMatchScratch::default();
+        for (dir, prepared) in dirs.iter().zip(&prepared_paths) {
             if Some(dir.path.as_ref()) == exclude_path
                 || !self.filter_by_base_dir(&dir.path)
                 || !self.filter_by_exclude(&dir.path)
             {
                 continue;
             }
-            let Some(candidate) = typo::best_typo_match_dir(&query, dir, now) else {
+            let Some(candidate) =
+                typo::best_typo_match_prepared_dir(&query, dir, prepared, now, &mut scratch)
+            else {
                 continue;
             };
             insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_CANDIDATE_LIMIT);
