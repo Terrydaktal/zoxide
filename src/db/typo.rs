@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use fuzzy_rank::path::PreparedPath;
-use fuzzy_rank::path::typo::PathMatchScratch;
-pub use fuzzy_rank::path::typo::TypoQuery;
+use fuzzy_rank::path::fuzzy::PathMatchScratch;
+pub use fuzzy_rank::path::fuzzy::TypoQuery;
 
 use crate::db::{Dir, Epoch};
 
@@ -15,11 +15,11 @@ pub struct TypoMatch<'a> {
     pub insertions: Vec<usize>,
     pub segment: Vec<usize>,
     pub position: [usize; 3],
-    inner: fuzzy_rank::path::typo::PathMatch<'a>,
+    inner: fuzzy_rank::path::fuzzy::PathMatch<'a>,
 }
 
 impl<'a> TypoMatch<'a> {
-    fn from_path_match(dir: &'a Dir<'a>, inner: fuzzy_rank::path::typo::PathMatch<'a>) -> Self {
+    fn from_path_match(dir: &'a Dir<'a>, inner: fuzzy_rank::path::fuzzy::PathMatch<'a>) -> Self {
         Self {
             dir,
             exact: inner.exact,
@@ -90,11 +90,7 @@ pub fn best_typo_match_prepared_dir<'a>(
     scratch: &mut PathMatchScratch,
 ) -> Option<TypoMatch<'a>> {
     let score = dir.score(now);
-    let candidate = if query.token_count() == 1 {
-        query.best_typo_match_prepared_without_exact(prepared, score, scratch)
-    } else {
-        query.best_typo_match_prepared_with_scratch(prepared, score, scratch)
-    }?;
+    let candidate = query.best_typo_match_prepared_without_exact(prepared, score, scratch)?;
     Some(TypoMatch::from_path_match(dir, candidate))
 }
 
@@ -103,5 +99,5 @@ pub fn sort_matches(matches: &mut [TypoMatch<'_>]) {
 }
 
 pub fn is_ambiguous(first: &TypoMatch<'_>, second: &TypoMatch<'_>) -> bool {
-    fuzzy_rank::path::typo::is_ambiguous(&first.inner, &second.inner)
+    fuzzy_rank::path::fuzzy::is_ambiguous(&first.inner, &second.inner)
 }

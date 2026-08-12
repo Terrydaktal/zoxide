@@ -78,7 +78,7 @@ Read more about the matching algorithm [here][algorithm-matching].
 
 ### Query ranking and display
 
-`zoxide query`, `z`, and `zi` use the unified `fuzzy-rank::path::typo` adaptor
+`zoxide query`, `z`, and `zi` use the unified `fuzzy-rank::path::fuzzy` adaptor
 and one globally comparable result type. Non-interactive queries evaluate its
 exact fast path across the database first. If it contains any usable result,
 they rank only those results and never calculate typo distance. Typo matching

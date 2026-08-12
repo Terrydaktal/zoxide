@@ -232,6 +232,36 @@ fn non_interactive_typo_fallback_does_not_prune_better_low_score_match() {
 }
 
 #[test]
+fn exact_query_keeps_lower_ranked_existing_paths_after_stale_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let target = root.path().join("home/lewis/Dev/cctx");
+    let stale = (0..20)
+        .map(|index| root.path().join(format!("home/lewis/tasks/cctx-{index}")))
+        .collect::<Vec<_>>();
+
+    fs::create_dir_all(&target).unwrap();
+    for path in &stale {
+        fs::create_dir_all(path).unwrap();
+        for _ in 0..8 {
+            add_dir(&data_dir, path);
+        }
+    }
+    add_dir(&data_dir, &target);
+    for path in &stale {
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .arg("query")
+        .arg("cctx")
+        .assert()
+        .success()
+        .stdout(format!("{}\n", target.display()));
+}
+
+#[test]
 fn normal_query_prefers_better_path_position_before_higher_frecency() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");

@@ -12,7 +12,6 @@ pub struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
-    const QUERY_FIRST_CANDIDATE_LIMIT: usize = 16;
     const QUERY_FIRST_EXISTING_LIMIT: usize = 4;
 
     pub fn new(db: &'a mut Database, options: StreamOptions) -> Self {
@@ -111,55 +110,76 @@ impl<'a> Stream<'a> {
             return Vec::new();
         };
         let dirs = self.db.dirs();
-        let prepared_paths =
-            dirs.iter().map(|dir| query.prepare_path(dir.path.as_ref())).collect::<Vec<_>>();
         let mut best = Vec::new();
-        for (dir, prepared) in dirs.iter().zip(&prepared_paths) {
+        for dir in dirs {
             if Some(dir.path.as_ref()) == exclude_path {
                 continue;
             }
             if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
                 continue;
             }
-            let Some(candidate) = typo::best_exact_match_prepared_dir(&query, dir, prepared, now)
+            if !query.may_match_exact_path(dir.path.as_ref()) {
+                continue;
+            }
+            let prepared = query.prepare_path(dir.path.as_ref());
+            let Some(candidate) = typo::best_exact_match_prepared_dir(&query, dir, &prepared, now)
             else {
                 continue;
             };
-            insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_CANDIDATE_LIMIT);
+            if self.options.exists {
+                best.push(candidate);
+            } else {
+                insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
+            }
         }
 
-        let existing = self.existing_best(best);
-        if !existing.is_empty() || !allow_typos {
-            return existing;
+        if self.options.exists {
+            typo::sort_matches(&mut best);
+            let existing = self.existing_best(best);
+            if !existing.is_empty() || !allow_typos {
+                return existing;
+            }
+        } else if !best.is_empty() || !allow_typos {
+            return best;
         }
 
         let mut best = Vec::new();
-        let mut scratch = fuzzy_rank::path::typo::PathMatchScratch::default();
-        for (dir, prepared) in dirs.iter().zip(&prepared_paths) {
+        let mut scratch = fuzzy_rank::path::fuzzy::PathMatchScratch::default();
+        for dir in dirs {
             if Some(dir.path.as_ref()) == exclude_path
                 || !self.filter_by_base_dir(&dir.path)
                 || !self.filter_by_exclude(&dir.path)
             {
                 continue;
             }
+            if !query.may_match_typo_path(dir.path.as_ref()) {
+                continue;
+            }
+            let prepared = query.prepare_path(dir.path.as_ref());
             let Some(candidate) =
-                typo::best_typo_match_prepared_dir(&query, dir, prepared, now, &mut scratch)
+                typo::best_typo_match_prepared_dir(&query, dir, &prepared, now, &mut scratch)
             else {
                 continue;
             };
-            insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_CANDIDATE_LIMIT);
+            if self.options.exists {
+                best.push(candidate);
+            } else {
+                insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
+            }
         }
-        self.existing_best(best)
+        if self.options.exists {
+            typo::sort_matches(&mut best);
+            self.existing_best(best)
+        } else {
+            best
+        }
     }
 
     fn existing_best<'b>(&self, best: Vec<TypoMatch<'b>>) -> Vec<TypoMatch<'b>> {
-        let Some(first_existing) =
-            best.iter().position(|candidate| self.filter_by_exists(&candidate.dir.path))
-        else {
-            return Vec::new();
-        };
-
-        best.into_iter().skip(first_existing).take(Self::QUERY_FIRST_EXISTING_LIMIT).collect()
+        best.into_iter()
+            .filter(|candidate| self.filter_by_exists(&candidate.dir.path))
+            .take(Self::QUERY_FIRST_EXISTING_LIMIT)
+            .collect()
     }
 
     fn filter_by_base_dir(&self, path: &str) -> bool {
