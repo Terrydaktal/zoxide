@@ -204,6 +204,26 @@ fn typo_fallback_uses_alignment_segment_score_then_insertions() {
 }
 
 #[test]
+fn exact_whole_basename_beats_higher_score_ancestor_token_match() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let direct = root.path().join("home/lewis/Dev/wordelites");
+    let descendant = direct.join("wordelites-server");
+    fs::create_dir_all(&descendant).unwrap();
+    add_dir(&data_dir, &direct);
+    for _ in 0..20 {
+        add_dir(&data_dir, &descendant);
+    }
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .args(["query", "--list", "wordelites"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n{}\n", direct.display(), descendant.display()));
+}
+
+#[test]
 fn non_interactive_typo_fallback_does_not_prune_better_low_score_match() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");
