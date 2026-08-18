@@ -24,6 +24,7 @@ set edit:completion:arg-completer[zoxide] = {|@words|
             cand --version 'Print version'
             cand add 'Add a new directory or increment its rank'
             cand edit 'Edit the database'
+            cand feedback 'Record that a directory is the intended result for a query'
             cand import 'Import entries from another application'
             cand init 'Generate shell configuration'
             cand query 'Search for a directory in the database'
@@ -66,6 +67,13 @@ set edit:completion:arg-completer[zoxide] = {|@words|
             cand --version 'Print version'
         }
         &'zoxide;edit;reload'= {
+            cand -h 'Print help'
+            cand --help 'Print help'
+            cand -V 'Print version'
+            cand --version 'Print version'
+        }
+        &'zoxide;feedback'= {
+            cand --path 'Directory that the query should select'
             cand -h 'Print help'
             cand --help 'Print help'
             cand -V 'Print version'

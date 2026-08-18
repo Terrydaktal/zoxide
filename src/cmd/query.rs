@@ -6,27 +6,34 @@ use crate::cmd::{Query, Run};
 use crate::config;
 use crate::db::{Database, Epoch, Stream, StreamOptions, TypoMatch};
 use crate::error::BrokenPipeHandler;
+use crate::preferences::PreferenceStore;
 use crate::util::{self, Fzf, FzfChild};
 
 impl Run for Query {
     fn run(&self) -> Result<()> {
         let mut db = crate::db::Database::open()?;
-        self.query(&mut db).and(db.save())
+        let mut preferences = PreferenceStore::open()?;
+        let selected = self.query(&mut db, &preferences)?;
+        if let Some(path) = selected {
+            preferences.record(&self.keywords.join(" "), &path, util::current_time()?);
+        }
+        db.save()?;
+        preferences.save()
     }
 }
 
 impl Query {
-    fn query(&self, db: &mut Database) -> Result<()> {
+    fn query(&self, db: &mut Database, preferences: &PreferenceStore) -> Result<Option<String>> {
         let now = util::current_time()?;
         let mut stream = self.get_stream(db, now)?;
         let typo_fallback = self.typo_fallback || config::typo_fallback();
 
         if self.interactive {
-            self.query_interactive(&mut stream, now, typo_fallback)
+            self.query_interactive(&mut stream, now, typo_fallback, preferences)
         } else if self.list {
-            self.query_list(&mut stream, now, typo_fallback)
+            self.query_list(&mut stream, now, typo_fallback, preferences)
         } else {
-            self.query_first(&mut stream, now, typo_fallback)
+            self.query_first(&mut stream, now, typo_fallback, preferences)
         }
     }
 
@@ -35,12 +42,14 @@ impl Query {
         stream: &mut Stream,
         now: Epoch,
         typo_fallback: bool,
-    ) -> Result<()> {
+        preferences: &PreferenceStore,
+    ) -> Result<Option<String>> {
         let mut fzf = Self::get_fzf()?;
+        let mut candidates =
+            stream.path_matches(&self.keywords, self.exclude.as_deref(), now, typo_fallback);
+        reorder_candidates(preferences, &self.keywords, &mut candidates);
         let mut selection = None;
-        for candidate in
-            stream.path_matches(&self.keywords, self.exclude.as_deref(), now, typo_fallback)
-        {
+        for candidate in candidates {
             if let Some(selected) = fzf.write_typo(&candidate, now)? {
                 selection = Some(selected);
                 break;
@@ -54,7 +63,8 @@ impl Query {
         let selected_row = selection.lines().next().context("could not read selection from fzf")?;
         let (_, selected_path) =
             selected_row.split_once('\t').context("could not read selection from fzf")?;
-        if !self.all && !stream.path_exists(selected_path) {
+        let selected_path = selected_path.to_owned();
+        if !self.all && !stream.path_exists(&selected_path) {
             bail!("selected directory no longer exists: {selected_path}");
         }
 
@@ -63,17 +73,25 @@ impl Query {
         } else {
             print!("{selected_path}");
         }
-        Ok(())
+        Ok(Some(selected_path))
     }
 
-    fn query_list(&self, stream: &mut Stream, now: Epoch, typo_fallback: bool) -> Result<()> {
+    fn query_list(
+        &self,
+        stream: &mut Stream,
+        now: Epoch,
+        typo_fallback: bool,
+        preferences: &PreferenceStore,
+    ) -> Result<Option<String>> {
         let handle = &mut io::stdout().lock();
-        for candidate in stream.path_fallback_matches(
+        let mut candidates = stream.path_fallback_matches(
             &self.keywords,
             self.exclude.as_deref(),
             now,
             typo_fallback,
-        ) {
+        );
+        reorder_candidates(preferences, &self.keywords, &mut candidates);
+        for candidate in candidates {
             let dir = if self.score {
                 candidate.dir.display().with_score(now)
             } else {
@@ -81,13 +99,20 @@ impl Query {
             };
             writeln!(handle, "{dir}").pipe_exit("stdout")?;
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn query_first(&self, stream: &mut Stream, now: Epoch, typo_fallback: bool) -> Result<()> {
+    fn query_first(
+        &self,
+        stream: &mut Stream,
+        now: Epoch,
+        typo_fallback: bool,
+        preferences: &PreferenceStore,
+    ) -> Result<Option<String>> {
         let handle = &mut io::stdout();
-        let matches =
+        let mut matches =
             stream.path_best_matches(&self.keywords, self.exclude.as_deref(), now, typo_fallback);
+        reorder_candidates(preferences, &self.keywords, &mut matches);
         match matches.as_slice() {
             [] => {}
             [candidate, ..]
@@ -102,7 +127,8 @@ impl Query {
                 } else {
                     candidate.dir.display()
                 };
-                return writeln!(handle, "{dir}").pipe_exit("stdout");
+                writeln!(handle, "{dir}").pipe_exit("stdout")?;
+                return Ok(Some(candidate.dir.path.to_string()));
             }
         }
         drop(matches);
@@ -163,6 +189,46 @@ impl Query {
         }
         .spawn()
     }
+}
+
+fn reorder_candidates(
+    preferences: &PreferenceStore,
+    keywords: &[String],
+    candidates: &mut [TypoMatch<'_>],
+) {
+    let query = crate::preferences::normalize_query(&keywords.join(" "));
+    let model = preferences.model();
+    candidates
+        .sort_unstable_by(|left, right| compare_base_candidates(preferences, &query, left, right));
+
+    if model.is_active() {
+        const RERANK_LIMIT: usize = 256;
+        let limit = candidates.len().min(RERANK_LIMIT);
+        candidates[..limit].sort_unstable_by(|left, right| {
+            model
+                .score(&right.rank_features())
+                .total_cmp(&model.score(&left.rank_features()))
+                .then_with(|| compare_base_candidates(preferences, &query, left, right))
+        });
+    }
+}
+
+fn compare_base_candidates(
+    preferences: &PreferenceStore,
+    query: &str,
+    left: &TypoMatch<'_>,
+    right: &TypoMatch<'_>,
+) -> std::cmp::Ordering {
+    right
+        .exact_whole_basename_component()
+        .cmp(&left.exact_whole_basename_component())
+        .then_with(|| {
+            let left_preference = preferences.preference_normalized(query, left.dir.path.as_ref());
+            let right_preference =
+                preferences.preference_normalized(query, right.dir.path.as_ref());
+            right_preference.cmp(&left_preference)
+        })
+        .then_with(|| left.cmp(right))
 }
 
 fn is_ambiguous(first: &TypoMatch<'_>, second: &TypoMatch<'_>) -> bool {

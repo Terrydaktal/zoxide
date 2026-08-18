@@ -44,6 +44,7 @@ https://github.com/ajeetdsouza/zoxide
 pub enum Cmd {
     Add(Add),
     Edit(Edit),
+    Feedback(Feedback),
     Import(Import),
     Init(Init),
     Query(Query),
@@ -75,6 +76,22 @@ pub struct Add {
 pub struct Edit {
     #[clap(subcommand)]
     pub cmd: Option<EditCommand>,
+}
+
+/// Record that a directory is the intended result for a query
+#[derive(Debug, Parser)]
+#[clap(
+    author,
+    help_template = HelpTemplate,
+)]
+pub struct Feedback {
+    /// Query keywords, in the order they were entered
+    #[clap(num_args = 1.., required = true)]
+    pub keywords: Vec<String>,
+
+    /// Directory that the query should select
+    #[clap(long, value_hint = ValueHint::DirPath, required = true)]
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Subcommand)]

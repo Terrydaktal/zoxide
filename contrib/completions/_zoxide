@@ -94,6 +94,16 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(feedback)
+_arguments "${_arguments_options[@]}" : \
+'--path=[Directory that the query should select]:PATH:_files -/' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+'*::keywords -- Query keywords, in the order they were entered:_default' \
+&& ret=0
+;;
 (import)
 _arguments "${_arguments_options[@]}" : \
 '--merge[Merge into existing database]' \
@@ -220,6 +230,7 @@ _zoxide_commands() {
     local commands; commands=(
 'add:Add a new directory or increment its rank' \
 'edit:Edit the database' \
+'feedback:Record that a directory is the intended result for a query' \
 'import:Import entries from another application' \
 'init:Generate shell configuration' \
 'query:Search for a directory in the database' \
@@ -261,6 +272,11 @@ _zoxide__subcmd__edit__subcmd__increment_commands() {
 _zoxide__subcmd__edit__subcmd__reload_commands() {
     local commands; commands=()
     _describe -t commands 'zoxide edit reload commands' commands "$@"
+}
+(( $+functions[_zoxide__subcmd__feedback_commands] )) ||
+_zoxide__subcmd__feedback_commands() {
+    local commands; commands=()
+    _describe -t commands 'zoxide feedback commands' commands "$@"
 }
 (( $+functions[_zoxide__subcmd__import_commands] )) ||
 _zoxide__subcmd__import_commands() {

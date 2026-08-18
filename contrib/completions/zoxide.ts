@@ -112,6 +112,33 @@ const completion: Fig.Spec = {
       ],
     },
     {
+      name: "feedback",
+      description: "Record that a directory is the intended result for a query",
+      options: [
+        {
+          name: "--path",
+          description: "Directory that the query should select",
+          isRepeatable: true,
+          args: {
+            name: "path",
+            template: "folders",
+          },
+        },
+        {
+          name: ["-h", "--help"],
+          description: "Print help",
+        },
+        {
+          name: ["-V", "--version"],
+          description: "Print version",
+        },
+      ],
+      args: {
+        name: "keywords",
+        isVariadic: true,
+      },
+    },
+    {
       name: "import",
       description: "Import entries from another application",
       subcommands: [

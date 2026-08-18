@@ -224,6 +224,62 @@ fn exact_whole_basename_beats_higher_score_ancestor_token_match() {
 }
 
 #[test]
+fn explicit_feedback_personalizes_same_basename_without_overriding_exact_basename_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let first = root.path().join("home/lewis/one/config");
+    let second = root.path().join("home/lewis/two/config");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    add_dir(&data_dir, &first);
+    add_dir(&data_dir, &second);
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .args(["query", "config"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", first.display()));
+
+    for _ in 0..2 {
+        bin()
+            .env("_ZO_DATA_DIR", &data_dir)
+            .args(["feedback", "config", "--path", second.to_str().unwrap()])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+    }
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .args(["query", "config"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", second.display()));
+}
+
+#[test]
+fn weak_exact_match_does_not_hide_a_typo_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let weak_exact = root.path().join("home/lewis/tasks/applicationlauncher");
+    let typo_basename = root.path().join("home/lewis/Dev/aqpl");
+    fs::create_dir_all(&weak_exact).unwrap();
+    fs::create_dir_all(&typo_basename).unwrap();
+    add_dir(&data_dir, &weak_exact);
+    add_dir(&data_dir, &typo_basename);
+
+    bin()
+        .env("_ZO_DATA_DIR", &data_dir)
+        .args(["query", "--list", "appl"])
+        .assert()
+        .success()
+        .stdout(contains(weak_exact.to_str().unwrap()))
+        .stdout(contains(typo_basename.to_str().unwrap()));
+}
+
+#[test]
 fn non_interactive_typo_fallback_does_not_prune_better_low_score_match() {
     let root = tempfile::tempdir().unwrap();
     let data_dir = root.path().join("data");

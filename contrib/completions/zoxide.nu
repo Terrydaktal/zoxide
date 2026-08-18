@@ -43,6 +43,14 @@ module completions {
     --version(-V)             # Print version
   ]
 
+  # Record that a directory is the intended result for a query
+  export extern "zoxide feedback" [
+    --path: path              # Directory that the query should select
+    --help(-h)                # Print help
+    --version(-V)             # Print version
+    ...keywords: string       # Query keywords, in the order they were entered
+  ]
+
   # Import entries from another application
   export extern "zoxide import" [
     --merge                   # Merge into existing database

@@ -71,6 +71,9 @@ z -                # cd into previous directory
 
 zi foo             # cd with interactive selection (using fzf)
 
+zoxide feedback foo --path ~/the/intended/directory
+                   # teach zoxide that a directory is the intended result
+
 z foo<SPACE><TAB>  # show interactive completions (bash 4.4+/fish/zsh only)
 ```
 
@@ -79,27 +82,32 @@ Read more about the matching algorithm [here][algorithm-matching].
 ### Query ranking and display
 
 `zoxide query`, `z`, and `zi` use the unified `fuzzy-rank::path::fuzzy` adaptor
-and one globally comparable result type. Non-interactive queries evaluate its
-exact fast path across the database first. If it contains any usable result,
-they rank only those results and never calculate typo distance. Typo matching
-is a true fallback that runs only when the exact result set is empty. `zi`
-evaluates both result sets because its purpose is to display all selectable
+and one globally comparable result type. Exact basename-component matches are
+strong enough to stop further work. If exact candidates only have a weaker
+ancestor, component, or substring signal, zoxide also evaluates typo
+candidates and merges the two sets. This prevents a weak exact ancestor from
+hiding a better basename typo. `_ZO_TYPO_FALLBACK=0` disables that additional
+typo pass without disabling exact matching. `zi` evaluates every path through
+the same unified matcher because its purpose is to display all selectable
 results.
-`_ZO_TYPO_FALLBACK=0` disables typo recovery without disabling exact matching.
 
-All path matches use one eleven-stage ordering:
+The fuzzy-rank comparator uses this fifteen-stage ordering:
 
-1. `[CORE.EXACT_PHRASE_PRESENT]` Exact whole-query phrase presence, preferred, within one path component.
-2. `[CORE.EXACT_SUBPHRASE_COUNTS_VECTOR]` Exact proper contiguous query-token subphrase-presence vector, descending and lexicographic.
-3. `[CORE.EXACT_COVERAGE]` Exact distinct query-token coverage, descending.
-4. `[CORE.TYPO_COST_VECTOR]` Per-query-token weighted typo costs, worst cost first.
-5. `[CORE.ORDER_VIOLATION_DISTANCE]` Query-to-candidate token assignment inversion count, ascending.
-6. `[PATH.SEGMENT_VECTOR]` Segment-count vector, descending and lexicographic.
-7. `[CORE.POSITION_VECTOR_SIMPLE]` Whole-or-prefix/suffix/middle count vector, descending and lexicographic.
-8. `[CORE.SCORE_DESC]` Frecency score, descending.
-9. `[CORE.INSERTION_VECTOR]` Per-query-token insertion counts, worst count first.
-10. `[PATH.DEPTH]` Path depth, ascending.
-11. `[CORE.KEY_ASC]` Path string, ascending.
+1. `[PATH.EXACT_BASENAME_COMPONENT]` Exact whole query-token phrase in the basename component.
+2. `[PATH.EXACT_COMPONENT]` Exact whole query-token phrase in any component.
+3. `[CORE.EXACT_PHRASE_PRESENT]` Exact whole-query phrase presence within one path component.
+4. `[CORE.EXACT_SUBPHRASE_COUNTS_VECTOR]` Exact proper contiguous query-token subphrase-presence vector, descending and lexicographic.
+5. `[CORE.EXACT_COVERAGE]` Exact distinct query-token coverage, descending.
+6. `[PATH.ORDERED_COMPOUND_COVERAGE]` Ordered query coverage reconstructed across path-token boundaries.
+7. `[CORE.ALIGNMENT_COST_VECTOR]` Alignment and fragmentation cost, worst alignment first.
+8. `[CORE.ORDER_VIOLATION_DISTANCE]` Query-to-candidate token assignment inversion count, ascending.
+9. `[PATH.SEGMENT_VECTOR]` Segment-count vector, preferring the basename and then nearer ancestors.
+10. `[CORE.POSITION_VECTOR_SIMPLE]` Whole-or-prefix/suffix/middle count vector, descending and lexicographic.
+11. `[CORE.SCORE_DESC]` Caller-provided frecency score, descending.
+12. `[CORE.TYPO_COST_VECTOR]` Per-query-token weighted core typo costs, worst cost first.
+13. `[CORE.INSERTION_VECTOR]` Per-query-token candidate-side insertion counts, worst count first.
+14. `[PATH.DEPTH]` Path depth, ascending.
+15. `[CORE.KEY_ASC]` Path string, ascending.
 
 Each bracketed name identifies the fuzzy-rank code implementing that stage.
 `TypoMatch.exact` is retained as result provenance for the exact fallback and
@@ -126,9 +134,28 @@ The path-specific keys mean:
 - Exact distinct coverage can collect query tokens from different path components.
 
 First-result queries scan eligible database entries through this staged ordering,
-retain only a bounded top-result shortlist, and defer filesystem existence checks
-until after ranking. Interactive and list modes use the same comparator, while
-only interactive mode combines exact and typo result sets.
+retain only a bounded top-result shortlist, and check filesystem existence while
+building that shortlist when required. Interactive and list modes use the same
+comparator. Weak exact and typo candidates are merged for non-interactive
+selection when no exact basename candidate exists.
+
+### Personal preferences
+
+zoxide records successful single-result and interactive selections in
+`preferences.zo` beside `db.zo`. The file is bounded and independent of the
+directory database. A query-to-directory preference is considered after the
+hard exact-basename rule and before the generic comparator, so repeated choices
+can resolve ambiguities without allowing a remembered preference to defeat a
+direct exact basename match.
+
+Use `zoxide feedback <keywords...> --path <directory>` when a query selected the
+wrong directory. This records an explicit correction without requiring a second
+interactive search. When the intended directory was among the matched
+candidates, the same command also performs a bounded pairwise update to a
+compact linear path model stored in `preferences.zo`. The model is inactive
+until explicit feedback supplies a preference signal, so ordinary queries keep
+the existing lazy comparator cost. Preference lookup and model inference are
+in-process and perform no additional filesystem work.
 
 Interactive `zi` / `cdi` rows are displayed as:
 
@@ -139,11 +166,10 @@ Interactive `zi` / `cdi` rows are displayed as:
 Interactive queries do not preflight every database path with filesystem metadata
 before opening the picker. This prevents a cold HDD containing an old directory
 entry from delaying the initial results. The selected path is validated after
-selection unless `--all` was requested; non-interactive queries retain their
-existing-path filtering before printing results. A non-interactive query probes
-ranked candidates only until it finds its first existing winner. Lower-ranked
-candidates retained for typo-ambiguity comparison are not probed, so an unrelated
-cold drive does not spin up merely to validate unused alternatives.
+selection unless `--all` was requested. Non-interactive queries filter stale
+entries while building their bounded exact and typo candidate sets, so a cold
+drive can still be touched when those paths are eligible for a non-interactive
+result.
 
 - `s`, `p`, and `i` expose the path-specific ranking inputs.
 - The display order does not change the comparator hierarchy above.

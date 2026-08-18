@@ -35,6 +35,14 @@ impl<'a> TypoMatch<'a> {
     pub(crate) fn cmp(&self, other: &Self) -> Ordering {
         self.inner.compare(&other.inner)
     }
+
+    pub fn exact_whole_basename_component(&self) -> bool {
+        self.inner.exact_whole_basename_component()
+    }
+
+    pub fn rank_features(&self) -> fuzzy_rank::path::fuzzy::PathRankFeatures {
+        self.inner.rank_features()
+    }
 }
 
 pub fn best_match_dir<'a>(

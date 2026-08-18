@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -76,7 +77,8 @@ impl<'a> Stream<'a> {
                 exact.push(candidate);
             }
         }
-        if !exact.is_empty() || !allow_typos {
+        let exact_basename = exact.iter().any(TypoMatch::exact_whole_basename_component);
+        if exact_basename || !allow_typos {
             typo::sort_matches(&mut exact);
             return exact;
         }
@@ -95,8 +97,9 @@ impl<'a> Stream<'a> {
                 typos.push(candidate);
             }
         }
-        typo::sort_matches(&mut typos);
-        typos
+        append_unique(&mut exact, typos);
+        typo::sort_matches(&mut exact);
+        exact
     }
 
     pub fn path_best_matches(
@@ -133,17 +136,17 @@ impl<'a> Stream<'a> {
             }
         }
 
-        if self.options.exists {
+        let mut merged = if self.options.exists {
             typo::sort_matches(&mut best);
-            let existing = self.existing_best(best);
-            if !existing.is_empty() || !allow_typos {
-                return existing;
-            }
-        } else if !best.is_empty() || !allow_typos {
-            return best;
+            self.existing_best(best)
+        } else {
+            best
+        };
+        if merged.iter().any(TypoMatch::exact_whole_basename_component) || !allow_typos {
+            return merged;
         }
 
-        let mut best = Vec::new();
+        let mut typos = Vec::new();
         let mut scratch = fuzzy_rank::path::fuzzy::PathMatchScratch::default();
         for dir in dirs {
             if Some(dir.path.as_ref()) == exclude_path
@@ -162,17 +165,14 @@ impl<'a> Stream<'a> {
                 continue;
             };
             if self.options.exists {
-                best.push(candidate);
+                typos.push(candidate);
             } else {
-                insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
+                insert_top_candidate(&mut typos, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
             }
         }
-        if self.options.exists {
-            typo::sort_matches(&mut best);
-            self.existing_best(best)
-        } else {
-            best
-        }
+        append_unique(&mut merged, typos);
+        typo::sort_matches(&mut merged);
+        if self.options.exists { self.existing_best(merged) } else { merged }
     }
 
     fn existing_best<'b>(&self, best: Vec<TypoMatch<'b>>) -> Vec<TypoMatch<'b>> {
@@ -220,6 +220,13 @@ fn insert_top_candidate<'a>(best: &mut Vec<TypoMatch<'a>>, candidate: TypoMatch<
     if best.len() > limit {
         best.pop();
     }
+}
+
+fn append_unique<'a>(primary: &mut Vec<TypoMatch<'a>>, mut additions: Vec<TypoMatch<'a>>) {
+    let existing =
+        primary.iter().map(|candidate| candidate.dir.path.to_string()).collect::<HashSet<_>>();
+    additions.retain(|candidate| !existing.contains(candidate.dir.path.as_ref()));
+    primary.extend(additions);
 }
 
 pub struct StreamOptions {
