@@ -1,3 +1,6 @@
+#[path = "scripts/cargo-version.rs"]
+mod fork_version;
+
 #[path = "src/cmd/cmd.rs"]
 mod cmd;
 
@@ -13,6 +16,7 @@ use clap_complete_nushell::Nushell;
 use cmd::Cmd;
 
 fn main() -> io::Result<()> {
+    fork_version::generate()?;
     // Since we are generating completions in the package directory, we need to
     // set this so that Cargo doesn't rebuild every time.
     println!("cargo:rerun-if-changed=build.rs");
