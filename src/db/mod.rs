@@ -10,7 +10,7 @@ use bincode::Options;
 use ouroboros::self_referencing;
 
 pub use crate::db::dir::{Dir, Epoch, Rank};
-pub use crate::db::stream::{Stream, StreamOptions};
+pub use crate::db::stream::{PathQueryMode, Stream, StreamOptions};
 pub use crate::db::typo::TypoMatch;
 use crate::{config, util};
 

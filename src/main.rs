@@ -6,6 +6,7 @@ mod db;
 mod error;
 mod import;
 mod preferences;
+mod ranking;
 mod shell;
 mod util;
 

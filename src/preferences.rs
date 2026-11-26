@@ -121,12 +121,13 @@ impl PreferenceStore {
     pub fn learn_preference(
         &mut self,
         preferred: &PathRankFeatures,
-        candidates: impl IntoIterator<Item = PathRankFeatures>,
-    ) {
-        let candidates = candidates.into_iter().collect::<Vec<_>>();
-        if self.model.learn_preference(preferred, &candidates) != 0 {
+        candidates: &[PathRankFeatures],
+    ) -> bool {
+        let changed = self.model.learn_preference(preferred, candidates) != 0;
+        if changed {
             self.dirty = true;
         }
+        changed
     }
 
     fn prune_query(&mut self, query: &str) {
@@ -265,7 +266,7 @@ mod tests {
             best_match("/home/lewis/applicationlauncher", 0.0, "app").unwrap().rank_features();
         let rejected = best_match("/home/lewis/apq", 0.0, "app").unwrap().rank_features();
 
-        store.learn_preference(&preferred, [rejected.clone()]);
+        store.learn_preference(&preferred, std::slice::from_ref(&rejected));
 
         assert!(store.model().score(&preferred) > store.model().score(&rejected));
     }

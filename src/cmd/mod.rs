@@ -1,4 +1,5 @@
 mod add;
+mod check_missing;
 mod cmd;
 mod edit;
 mod feedback;
@@ -25,6 +26,7 @@ impl Run for Cmd {
             Cmd::Init(cmd) => cmd.run(),
             Cmd::Query(cmd) => cmd.run(),
             Cmd::Remove(cmd) => cmd.run(),
+            Cmd::CheckMissing(cmd) => cmd.run(),
         }
     }
 }

@@ -327,7 +327,7 @@ const completion: Fig.Spec = {
       options: [
         {
           name: "--exclude",
-          description: "Exclude the current directory",
+          description: "Exclude a directory (can be supplied multiple times)",
           isRepeatable: true,
           args: {
             name: "exclude",
@@ -347,7 +347,7 @@ const completion: Fig.Spec = {
         },
         {
           name: ["-a", "--all"],
-          description: "Show unavailable directories",
+          description: "Compatibility option; queries already include unavailable directories",
         },
         {
           name: ["-i", "--interactive"],
@@ -406,6 +406,25 @@ const completion: Fig.Spec = {
         isVariadic: true,
         isOptional: true,
         template: "folders",
+      },
+    },
+    {
+      name: "__check-missing",
+      description: "Check only a selected path after a failed shell cd, never during ranking",
+      hidden: true,
+      options: [
+        {
+          name: ["-h", "--help"],
+          description: "Print help",
+        },
+        {
+          name: ["-V", "--version"],
+          description: "Print version",
+        },
+      ],
+      args: {
+        name: "path",
+        template: "filepaths",
       },
     },
   ],

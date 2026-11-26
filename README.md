@@ -82,14 +82,14 @@ Read more about the matching algorithm [here][algorithm-matching].
 ### Query ranking and display
 
 `zoxide query`, `z`, and `zi` use the unified `fuzzy-rank::path::fuzzy` adaptor
-and one globally comparable result type. Exact basename-component matches are
-strong enough to stop further work. If exact candidates only have a weaker
-ancestor, component, or substring signal, zoxide also evaluates typo
-candidates and merges the two sets. This prevents a weak exact ancestor from
-hiding a better basename typo. `_ZO_TYPO_FALLBACK=0` disables that additional
-typo pass without disabling exact matching. `zi` evaluates every path through
-the same unified matcher because its purpose is to display all selectable
-results.
+and the same final ordering, including the caller-owned hard classes described
+below. First-result queries stop before typo matching if any exact candidate
+exists, because those classes place every exact match before every typo match.
+`query --list` also includes typo alternatives unless an exact whole-basename
+match exists. `zi` includes all eligible exact and typo alternatives.
+`_ZO_TYPO_FALLBACK=0` disables typo matching without disabling exact matching.
+With no keywords, queries browse database entries by descending frecency and
+then alphabetical path, without tokenization, typo work, or model inference.
 
 The fuzzy-rank comparator uses this fifteen-stage ordering:
 
@@ -110,52 +110,91 @@ The fuzzy-rank comparator uses this fifteen-stage ordering:
 15. `[CORE.KEY_ASC]` Path string, ascending.
 
 Each bracketed name identifies the fuzzy-rank code implementing that stage.
-`TypoMatch.exact` is retained as result provenance for the exact fallback and
-ambiguity policy; it is not an additional sort key. Repeated names in other
-adaptors mean the implementation is genuinely shared.
+`TypoMatch.exact` is not an additional fuzzy-rank comparator stage; zoxide does
+use it in its caller-owned hard classes and ambiguity policy. Repeated names in
+other adaptors mean the implementation is genuinely shared.
 
 These are strict lexicographic pipelines, not independently weighted scores.
 Each stage partitions only candidates tied at every preceding stage; a later key
 cannot compensate for a worse earlier key. Comparison code accesses subordinate
-keys only when the preceding keys compare equal. Non-interactive matching skips
+keys only when the preceding keys compare equal. First-result matching skips
 the entire typo alignment stage when the exact partition is non-empty. Metrics
 emitted together by one required typo alignment are retained rather than
 recomputing that alignment once per key.
 
 The path-specific keys mean:
 
-- `segment` is `0` for the basename, `1` for its parent, `2` for the next
-  parent, and so on. Multi-token matches average their matched segment values.
-- `position` is `0` at the start of a matched segment token, `1` at its end,
-  and `2` in its middle. Multi-token matches sum their position values.
-- `insertions` is candidate-side text not covered by the selected match.
+- `segment` is a count vector `[basename_matches, parent_matches, ...]`, with
+  trailing zeroes omitted. Two basename token matches give `[2]`; one basename
+  and one parent token match give `[1, 1]`. Larger earlier counts win.
+- `position` is `[whole_or_prefix_matches, suffix_matches, middle_matches]`.
+  Each matched query token adds one to its position class. Larger earlier counts win.
+- `insertions` retains per-query-token candidate-side text not covered by the
+  selected match. The comparator sorts these counts worst-first before comparing.
 - `c` is the shared weighted typo cost. Exact matches always display `c=0`.
 - Exact phrase runs use token-prefix exactness and never cross a path separator.
 - Exact distinct coverage can collect query tokens from different path components.
 
-First-result queries scan eligible database entries through this staged ordering,
-retain only a bounded top-result shortlist, and check filesystem existence while
-building that shortlist when required. Interactive and list modes use the same
-comparator. Weak exact and typo candidates are merged for non-interactive
-selection when no exact basename candidate exists.
+First-result queries consider every eligible candidate under the final policy
+and retain the best five for selection and ambiguity diagnostics. There is no
+pre-feedback top-256 cutoff. List and interactive modes sort with the same
+`PathRanker`, so their leading result agrees with first-result selection unless
+the latter deliberately rejects an unresolved typo tie. Each path is prepared
+once per query; component/token preparation is lazy, and common single-token and
+multi-token alignments (including failures) are cached within the query. First-result
+and fallback searches discard pending typo work as soon as their existing exact-match
+rules make it unnecessary. No candidate is removed by a heuristic or top-N admission
+cutoff. Every execution strategy retains the same lazy exact evidence.
 
 ### Personal preferences
 
-zoxide records successful single-result and interactive selections in
-`preferences.zo` beside `db.zo`. The file is bounded and independent of the
-directory database. A query-to-directory preference is considered after the
-hard exact-basename rule and before the generic comparator, so repeated choices
-can resolve ambiguities without allowing a remembered preference to defeat a
-direct exact basename match.
+zoxide records explicit interactive selections and feedback corrections in
+`preferences.zo` beside `db.zo`. Ordinary non-interactive query results are not
+silently recorded as preferences, because an automatic selection may be wrong.
+The file is bounded and independent of the directory database. A query-to-directory
+preference is considered after the hard path-match class and lexical prefix,
+so repeated choices can resolve genuine ambiguities without allowing a
+remembered preference to defeat stronger lexical evidence.
 
 Use `zoxide feedback <keywords...> --path <directory>` when a query selected the
 wrong directory. This records an explicit correction without requiring a second
 interactive search. When the intended directory was among the matched
 candidates, the same command also performs a bounded pairwise update to a
-compact linear path model stored in `preferences.zo`. The model is inactive
+compact linear path model stored in `preferences.zo`. If the supplied path is
+not among the matched database candidates, the command records the query
+preference but reports that no model update occurred. The model is inactive
 until explicit feedback supplies a preference signal, so ordinary queries keep
 the existing lazy comparator cost. Preference lookup and model inference are
 in-process and perform no additional filesystem work.
+
+With or without an active model, candidates are first divided into these hard classes:
+
+```text
+exact whole basename > exact basename literal > exact ancestor literal
+> basename typo/compound > ancestor typo/fragmented
+```
+
+Within each class, fuzzy-rank stages 1 through 10 remain hard lexical guards:
+exact evidence, alignment, token order, segment, and position must all tie before
+query preference or the model is consulted. All eligible members of a tie group
+participate; model scores are cached once per candidate and are not computed at
+all when the model is inactive. This prevents feedback for one query from
+allowing a weak typo, ancestor, or fragmented match to displace structurally
+stronger evidence for another query.
+
+Feedback training uses the same hard groups. Candidates that the model could
+never reorder at inference time are excluded from its pairwise updates, so a
+correction cannot teach a global weight from an irrelevant lexical mismatch.
+The no-model path uses the same match-class and lexical prefix before continuing
+through the deterministic comparator, keeping baseline and personalized ranking
+semantically consistent.
+
+Within a hard tie group, an exact query-to-path preference remains authoritative.
+The global linear model is instead applied as a bounded residual of at most
+`0.5` around log-frecency. It can alter close decisions but cannot use sparse
+feedback to overturn a large established usage difference in an unrelated
+query. A decisive explicit preference or model score also resolves a typo tie;
+ambiguity is checked after personalization, not against pre-feedback keys.
 
 Interactive `zi` / `cdi` rows are displayed as:
 
@@ -163,13 +202,25 @@ Interactive `zi` / `cdi` rows are displayed as:
 <frecency> c=<core cost> s=<segment> p=<position> i=<insertions> <path>
 ```
 
-Interactive queries do not preflight every database path with filesystem metadata
-before opening the picker. This prevents a cold HDD containing an old directory
-entry from delaying the initial results. The selected path is validated after
-selection unless `--all` was requested. Non-interactive queries filter stale
-entries while building their bounded exact and typo candidate sets, so a cold
-drive can still be touched when those paths are eligible for a non-interactive
-result.
+Queries are deliberately database-only: they perform no metadata, canonicalize,
+symlink, mount, or existence operation on candidate paths. This is an
+architectural invariant, not an interactive-mode optimization, and prevents an
+unselected path from waking a cold disk. A stale database entry can therefore be
+returned. The Fish integration first attempts the selected destination. Only if
+that `cd` fails does it check that same path with the hidden `__check-missing`
+command. A missing/non-directory destination is excluded for this invocation
+and the query is retried; permission and other errors remain errors. Failed
+destinations are not deleted from the database, because a removable mount may
+be temporarily unavailable. Permanently stale entries can be removed explicitly
+with `zoxide remove PATH`. Other shells still report their normal `cd` error.
+`query --exclude PATH` can be repeated to support these retries. `--all` remains
+accepted for compatibility but does not change the database-only policy.
+
+The default `zi` filesystem preview is hidden: press **Ctrl-P** to request it.
+Opening the picker does not run `ls` on its highlighted path. Custom
+`_ZO_FZF_OPTS`/fzf preview commands can still perform filesystem I/O, and a final
+`cd` to a destination on a sleeping disk necessarily accesses that disk.
+Keep `db.zo` and `preferences.zo` on local storage if queries must not wake a disk.
 
 - `s`, `p`, and `i` expose the path-specific ranking inputs.
 - The display order does not change the comparator hierarchy above.

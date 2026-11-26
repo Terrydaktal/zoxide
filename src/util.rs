@@ -10,7 +10,7 @@ use std::{env, mem};
 use anyhow::anyhow;
 use anyhow::{Context, Result, bail};
 
-use crate::db::{Epoch, TypoMatch};
+use crate::db::{Dir, Epoch, TypoMatch};
 use crate::error::SilentExit;
 
 pub const SECOND: Epoch = 1;
@@ -64,7 +64,8 @@ impl Fzf {
                 r"--preview=\command -p ls -Cp {2..}"
             },
             // Rounded edges don't display correctly on some terminals.
-            "--preview-window=down,30%,sharp",
+            "--preview-window=down,30%,sharp,hidden",
+            "--bind=ctrl-p:toggle-preview",
         ])
         .envs([
             // Enables colorized `ls` output on macOS / FreeBSD.
@@ -121,17 +122,24 @@ pub struct FzfChild(Child);
 
 impl FzfChild {
     pub fn write_typo(&mut self, candidate: &TypoMatch<'_>, now: Epoch) -> Result<Option<String>> {
-        let handle = self.0.stdin.as_mut().unwrap();
         let score = candidate.dir.score(now).clamp(0.0, 9999.0);
-        match write!(
-            handle,
-            "{score:>6.1} c={:<2} s={:?} p={:?} i={:?}\t{}\0",
+        self.write_row(format_args!(
+            "{score:>6.1} c={:<2} s={:?} p={:?} i={:?}\t{}",
             candidate.core_typo_cost,
-            candidate.segment,
+            candidate.segment(),
             candidate.position,
-            candidate.insertions,
+            candidate.insertions(),
             candidate.dir.path
-        ) {
+        ))
+    }
+
+    pub fn write_dir(&mut self, dir: &Dir<'_>, now: Epoch) -> Result<Option<String>> {
+        self.write_row(dir.display().with_score(now).with_separator('\t'))
+    }
+
+    fn write_row(&mut self, row: impl std::fmt::Display) -> Result<Option<String>> {
+        let handle = self.0.stdin.as_mut().unwrap();
+        match write!(handle, "{row}\0") {
             Ok(()) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.wait().map(Some),
             Err(e) => Err(e).context("could not write to fzf"),

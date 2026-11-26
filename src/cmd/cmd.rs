@@ -49,6 +49,14 @@ pub enum Cmd {
     Init(Init),
     Query(Query),
     Remove(Remove),
+    #[clap(name = "__check-missing", hide = true)]
+    CheckMissing(CheckMissing),
+}
+
+/// Check only a selected path after a failed shell cd, never during ranking
+#[derive(Debug, Parser)]
+pub struct CheckMissing {
+    pub path: PathBuf,
 }
 
 /// Add a new directory or increment its rank
@@ -192,7 +200,7 @@ pub enum InitShell {
 pub struct Query {
     pub keywords: Vec<String>,
 
-    /// Show unavailable directories
+    /// Compatibility option; queries already include unavailable directories
     #[clap(long, short)]
     pub all: bool,
 
@@ -208,9 +216,9 @@ pub struct Query {
     #[clap(long, short)]
     pub score: bool,
 
-    /// Exclude the current directory
+    /// Exclude a directory (can be supplied multiple times)
     #[clap(long, value_hint = ValueHint::DirPath, value_name = "path")]
-    pub exclude: Option<String>,
+    pub exclude: Vec<String>,
 
     /// Only search within this directory
     #[clap(long, value_hint = ValueHint::DirPath, value_name = "path")]

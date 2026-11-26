@@ -120,11 +120,11 @@ module completions {
 
   # Search for a directory in the database
   export extern "zoxide query" [
-    --all(-a)                 # Show unavailable directories
+    --all(-a)                 # Compatibility option; queries already include unavailable directories
     --interactive(-i)         # Use interactive selection
     --list(-l)                # List all matching directories
     --score(-s)               # Print score with results
-    --exclude: path           # Exclude the current directory
+    --exclude: path           # Exclude a directory (can be supplied multiple times)
     --base-dir: path          # Only search within this directory
     --typo-fallback           # Enable typo fallback even if it is disabled by the environment
     --help(-h)                # Print help
@@ -137,6 +137,13 @@ module completions {
     --help(-h)                # Print help
     --version(-V)             # Print version
     ...paths: path
+  ]
+
+  # Check only a selected path after a failed shell cd, never during ranking
+  export extern "zoxide __check-missing" [
+    --help(-h)                # Print help
+    --version(-V)             # Print version
+    path: path
   ]
 
 }

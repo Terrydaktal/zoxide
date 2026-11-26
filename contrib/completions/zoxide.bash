@@ -16,6 +16,9 @@ _zoxide() {
             ",$1")
                 cmd="zoxide"
                 ;;
+            zoxide,__check-missing)
+                cmd="zoxide__subcmd____check__subcmd__missing"
+                ;;
             zoxide,add)
                 cmd="zoxide__subcmd__add"
                 ;;
@@ -74,8 +77,22 @@ _zoxide() {
 
     case "${cmd}" in
         zoxide)
-            opts="-h -V --help --version add edit feedback import init query remove"
+            opts="-h -V --help --version add edit feedback import init query remove __check-missing"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        zoxide__subcmd____check__subcmd__missing)
+            opts="-h -V --help --version <PATH>"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

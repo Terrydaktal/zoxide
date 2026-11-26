@@ -1,257 +1,191 @@
-use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use glob::Pattern;
 
 use crate::db::typo::{self, TypoMatch};
-use crate::db::{Database, Epoch};
+use crate::db::{Database, Dir, Epoch};
 
 pub struct Stream<'a> {
     db: &'a mut Database,
     options: StreamOptions,
 }
 
-impl<'a> Stream<'a> {
-    const QUERY_FIRST_EXISTING_LIMIT: usize = 4;
+#[derive(Clone, Copy)]
+pub enum PathQueryMode {
+    All,
+    Fallback,
+    First,
+}
 
+impl<'a> Stream<'a> {
     pub fn new(db: &'a mut Database, options: StreamOptions) -> Self {
-        Stream { db, options }
+        Self { db, options }
+    }
+
+    pub fn browse_matches(&self, exclude_paths: &[String], now: Epoch) -> Vec<&Dir<'_>> {
+        let mut dirs: Vec<_> =
+            self.db.dirs().iter().filter(|dir| self.accepts(dir, exclude_paths)).collect();
+        dirs.sort_unstable_by(|left, right| {
+            right.score(now).total_cmp(&left.score(now)).then_with(|| left.path.cmp(&right.path))
+        });
+        dirs
+    }
+
+    pub fn has_match_in_paths(
+        &self,
+        keywords: &[String],
+        paths: &[String],
+        now: Epoch,
+        allow_typos: bool,
+    ) -> bool {
+        let Some(query) = typo::TypoQuery::from_keywords(keywords) else { return false };
+        let mut scratch = fuzzy_rank::path::fuzzy::PathMatchScratch::default();
+        self.db
+            .dirs()
+            .iter()
+            .filter(|dir| {
+                paths.iter().any(|path| path == dir.path.as_ref()) && self.accepts(dir, &[])
+            })
+            .any(|dir| {
+                let prepared = query.prepare_path(&dir.path);
+                typo::best_exact_match_prepared_dir(&query, dir, &prepared, now).is_some()
+                    || allow_typos
+                        && typo::best_typo_match_prepared_dir(
+                            &query,
+                            dir,
+                            &prepared,
+                            now,
+                            &mut scratch,
+                        )
+                        .is_some()
+            })
     }
 
     pub fn path_matches(
         &mut self,
         keywords: &[String],
-        exclude_path: Option<&str>,
+        exclude_paths: &[String],
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = typo::TypoQuery::from_keywords(keywords)
-            .map(|query| query.with_typo_fallback(allow_typos))
-        else {
-            return Vec::new();
-        };
-
         let mut matches = Vec::new();
-        for dir in self.db.dirs() {
-            if Some(dir.path.as_ref()) == exclude_path {
-                continue;
-            }
-            if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
-                continue;
-            }
-            let Some(candidate) = typo::best_match_dir(&query, dir, now) else {
-                continue;
-            };
-            if self.filter_by_exists(&dir.path) {
-                matches.push(candidate);
-            }
-        }
-
-        typo::sort_matches(&mut matches);
+        self.for_each_path_match(
+            keywords,
+            exclude_paths,
+            now,
+            allow_typos,
+            PathQueryMode::All,
+            |candidate| matches.push(candidate),
+        );
         matches
     }
 
     pub fn path_fallback_matches(
         &mut self,
         keywords: &[String],
-        exclude_path: Option<&str>,
+        exclude_paths: &[String],
         now: Epoch,
         allow_typos: bool,
     ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = typo::TypoQuery::from_keywords(keywords) else {
-            return Vec::new();
-        };
-
-        let mut exact = Vec::new();
-        for dir in self.db.dirs() {
-            if Some(dir.path.as_ref()) == exclude_path
-                || !self.filter_by_base_dir(&dir.path)
-                || !self.filter_by_exclude(&dir.path)
-            {
-                continue;
-            }
-            if let Some(candidate) = typo::best_exact_match_dir(&query, dir, now)
-                && self.filter_by_exists(&dir.path)
-            {
-                exact.push(candidate);
-            }
-        }
-        let exact_basename = exact.iter().any(TypoMatch::exact_whole_basename_component);
-        if exact_basename || !allow_typos {
-            typo::sort_matches(&mut exact);
-            return exact;
-        }
-
-        let mut typos = Vec::new();
-        for dir in self.db.dirs() {
-            if Some(dir.path.as_ref()) == exclude_path
-                || !self.filter_by_base_dir(&dir.path)
-                || !self.filter_by_exclude(&dir.path)
-            {
-                continue;
-            }
-            if let Some(candidate) = typo::best_typo_match_dir(&query, dir, now)
-                && self.filter_by_exists(&dir.path)
-            {
-                typos.push(candidate);
-            }
-        }
-        append_unique(&mut exact, typos);
-        typo::sort_matches(&mut exact);
-        exact
+        let mut matches = Vec::new();
+        self.for_each_path_match(
+            keywords,
+            exclude_paths,
+            now,
+            allow_typos,
+            PathQueryMode::Fallback,
+            |candidate| matches.push(candidate),
+        );
+        matches
     }
 
-    pub fn path_best_matches(
-        &mut self,
+    /// Matching never probes candidate paths. The caller owns final ranking,
+    /// so first-result selection can retain only its best candidates without a
+    /// preliminary shortlist that would hide a preferred destination.
+    pub fn for_each_path_match<'b>(
+        &'b mut self,
         keywords: &[String],
-        exclude_path: Option<&str>,
+        exclude_paths: &[String],
         now: Epoch,
         allow_typos: bool,
-    ) -> Vec<TypoMatch<'_>> {
-        let Some(query) = typo::TypoQuery::from_keywords(keywords) else {
-            return Vec::new();
-        };
-        let dirs = self.db.dirs();
-        let mut best = Vec::new();
-        for dir in dirs {
-            if Some(dir.path.as_ref()) == exclude_path {
-                continue;
-            }
-            if !self.filter_by_base_dir(&dir.path) || !self.filter_by_exclude(&dir.path) {
-                continue;
-            }
-            if !query.may_match_exact_path(dir.path.as_ref()) {
+        mode: PathQueryMode,
+        mut visit: impl FnMut(TypoMatch<'b>),
+    ) {
+        let Some(query) = typo::TypoQuery::from_keywords(keywords) else { return };
+        let mut pending = Vec::new();
+        let mut has_exact = false;
+        let mut has_exact_basename = false;
+        for dir in self.db.dirs() {
+            if !self.accepts(dir, exclude_paths) {
                 continue;
             }
             let prepared = query.prepare_path(dir.path.as_ref());
-            let Some(candidate) = typo::best_exact_match_prepared_dir(&query, dir, &prepared, now)
-            else {
-                continue;
-            };
-            if self.options.exists {
-                best.push(candidate);
-            } else {
-                insert_top_candidate(&mut best, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
-            }
-        }
-
-        let mut merged = if self.options.exists {
-            typo::sort_matches(&mut best);
-            self.existing_best(best)
-        } else {
-            best
-        };
-        if merged.iter().any(TypoMatch::exact_whole_basename_component) || !allow_typos {
-            return merged;
-        }
-
-        let mut typos = Vec::new();
-        let mut scratch = fuzzy_rank::path::fuzzy::PathMatchScratch::default();
-        for dir in dirs {
-            if Some(dir.path.as_ref()) == exclude_path
-                || !self.filter_by_base_dir(&dir.path)
-                || !self.filter_by_exclude(&dir.path)
+            let exact = query
+                .may_match_exact_prepared(&prepared)
+                .then(|| typo::best_exact_match_prepared_dir(&query, dir, &prepared, now))
+                .flatten();
+            if let Some(candidate) = exact {
+                has_exact = true;
+                has_exact_basename |= candidate.exact_whole_basename_component();
+                if matches!(mode, PathQueryMode::First)
+                    || matches!(mode, PathQueryMode::Fallback) && has_exact_basename
+                {
+                    pending.clear();
+                }
+                visit(candidate);
+            } else if allow_typos
+                && match mode {
+                    PathQueryMode::All => true,
+                    PathQueryMode::Fallback => !has_exact_basename,
+                    PathQueryMode::First => !has_exact,
+                }
             {
-                continue;
-            }
-            if !query.may_match_typo_path(dir.path.as_ref()) {
-                continue;
-            }
-            let prepared = query.prepare_path(dir.path.as_ref());
-            let Some(candidate) =
-                typo::best_typo_match_prepared_dir(&query, dir, &prepared, now, &mut scratch)
-            else {
-                continue;
-            };
-            if self.options.exists {
-                typos.push(candidate);
-            } else {
-                insert_top_candidate(&mut typos, candidate, Self::QUERY_FIRST_EXISTING_LIMIT);
+                pending.push((dir, prepared));
             }
         }
-        append_unique(&mut merged, typos);
-        typo::sort_matches(&mut merged);
-        if self.options.exists { self.existing_best(merged) } else { merged }
+
+        if !allow_typos
+            || match mode {
+                PathQueryMode::All => false,
+                PathQueryMode::Fallback => has_exact_basename,
+                PathQueryMode::First => has_exact,
+            }
+        {
+            return;
+        }
+        let mut scratch = fuzzy_rank::path::fuzzy::PathMatchScratch::default();
+        for (dir, prepared) in pending {
+            if let Some(candidate) =
+                typo::best_typo_match_prepared_dir(&query, dir, &prepared, now, &mut scratch)
+            {
+                visit(candidate);
+            }
+        }
     }
 
-    fn existing_best<'b>(&self, best: Vec<TypoMatch<'b>>) -> Vec<TypoMatch<'b>> {
-        best.into_iter()
-            .filter(|candidate| self.filter_by_exists(&candidate.dir.path))
-            .take(Self::QUERY_FIRST_EXISTING_LIMIT)
-            .collect()
+    fn accepts(&self, dir: &Dir<'_>, exclude_paths: &[String]) -> bool {
+        !exclude_paths.iter().any(|path| path == dir.path.as_ref())
+            && self.filter_by_base_dir(&dir.path)
+            && self.filter_by_exclude(&dir.path)
     }
 
     fn filter_by_base_dir(&self, path: &str) -> bool {
-        match &self.options.base_dir {
-            Some(base_dir) => Path::new(path).starts_with(base_dir),
-            None => true,
-        }
+        self.options.base_dir.as_ref().is_none_or(|base_dir| Path::new(path).starts_with(base_dir))
     }
 
     fn filter_by_exclude(&self, path: &str) -> bool {
         !self.options.exclude.iter().any(|pattern| pattern.matches(path))
     }
-
-    fn filter_by_exists(&self, path: &str) -> bool {
-        if !self.options.exists {
-            return true;
-        }
-
-        self.path_exists(path)
-    }
-
-    pub fn path_exists(&self, path: &str) -> bool {
-        // The logic here is reversed - if we resolve symlinks when adding entries to
-        // the database, we should not return symlinks when querying from
-        // the database.
-        let resolver =
-            if self.options.resolve_symlinks { fs::symlink_metadata } else { fs::metadata };
-        resolver(path).map(|metadata| metadata.is_dir()).unwrap_or_default()
-    }
-}
-
-fn insert_top_candidate<'a>(best: &mut Vec<TypoMatch<'a>>, candidate: TypoMatch<'a>, limit: usize) {
-    let idx = best.partition_point(|current| current.cmp(&candidate).is_lt());
-    if idx >= limit {
-        return;
-    }
-    best.insert(idx, candidate);
-    if best.len() > limit {
-        best.pop();
-    }
-}
-
-fn append_unique<'a>(primary: &mut Vec<TypoMatch<'a>>, mut additions: Vec<TypoMatch<'a>>) {
-    let existing =
-        primary.iter().map(|candidate| candidate.dir.path.to_string()).collect::<HashSet<_>>();
-    additions.retain(|candidate| !existing.contains(candidate.dir.path.as_ref()));
-    primary.extend(additions);
 }
 
 pub struct StreamOptions {
-    /// Directories that match any of these globs will be lazily removed.
     exclude: Vec<Pattern>,
-
-    /// Directories will only be returned if they exist on the filesystem.
-    exists: bool,
-
-    /// Whether to resolve symlinks when checking if a directory exists.
-    resolve_symlinks: bool,
-
-    /// Only return directories within this parent directory
-    /// Does not check if the path exists
     base_dir: Option<String>,
 }
 
 impl StreamOptions {
     pub fn new(_now: Epoch) -> Self {
-        StreamOptions {
-            exclude: Vec::new(),
-            exists: false,
-            resolve_symlinks: false,
-            base_dir: None,
-        }
+        Self { exclude: Vec::new(), base_dir: None }
     }
 
     pub fn with_exclude(mut self, exclude: Vec<Pattern>) -> Self {
@@ -259,18 +193,62 @@ impl StreamOptions {
         self
     }
 
-    pub fn with_exists(mut self, exists: bool) -> Self {
-        self.exists = exists;
-        self
-    }
-
-    pub fn with_resolve_symlinks(mut self, resolve_symlinks: bool) -> Self {
-        self.resolve_symlinks = resolve_symlinks;
-        self
-    }
-
     pub fn with_base_dir(mut self, base_dir: Option<String>) -> Self {
         self.base_dir = base_dir;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    }
+
+    #[test]
+    fn first_and_fallback_keep_the_same_literal_candidates_as_all() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Database::open_dir(root.path()).unwrap();
+        for path in [
+            "/home/noise",
+            "/home/applicationlauncher",
+            "/home/applications",
+            "/home/gemini-cli/packages",
+            "/home/\u{e9}l\u{e9}phant",
+            "/home/app launch",
+            "/home/ApplicationLauncher/target",
+        ] {
+            db.add_unchecked(path, 1.0, 1);
+        }
+        for query in ["app", "app launch", "geminipackages", "\u{c9}l", "fuxxy"] {
+            let words = query.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let mut stream = Stream::new(&mut db, StreamOptions::new(1));
+            let all = stream.path_matches(&words, &[], 1, true);
+            let has_exact = all.iter().any(|candidate| candidate.exact);
+            let has_basename =
+                all.iter().any(|candidate| candidate.exact_whole_basename_component());
+            let expected_first = all
+                .iter()
+                .filter(|candidate| !has_exact || candidate.exact)
+                .map(|candidate| candidate.dir.path.to_string())
+                .collect::<Vec<_>>();
+            let expected_fallback = all
+                .iter()
+                .filter(|candidate| !has_basename || candidate.exact)
+                .map(|candidate| candidate.dir.path.to_string())
+                .collect::<Vec<_>>();
+            drop(all);
+            let mut first = Vec::new();
+            stream.for_each_path_match(&words, &[], 1, true, PathQueryMode::First, |candidate| {
+                first.push(candidate.dir.path.to_string())
+            });
+            assert_eq!(first, expected_first, "{query}");
+            let fallback = stream
+                .path_fallback_matches(&words, &[], 1, true)
+                .iter()
+                .map(|candidate| candidate.dir.path.to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(fallback, expected_fallback, "{query}");
+        }
     }
 }

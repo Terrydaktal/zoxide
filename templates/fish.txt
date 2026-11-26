@@ -84,8 +84,27 @@ function __zoxide_z
     else if test $argc -eq 2 -a $argv[1] = --
         __zoxide_cd -- $argv[2]
     else
-        set -l result (command zoxide query --exclude (__zoxide_pwd) -- $argv)
-        and __zoxide_cd $result
+        set -l excluded (__zoxide_pwd)
+        while true
+            set -l exclude_args
+            for path in $excluded
+                set -a exclude_args --exclude "$path"
+            end
+            set -l result (command zoxide query $exclude_args -- $argv)
+            or return $status
+            if contains -- "$result" $excluded
+                return 1
+            end
+            __zoxide_cd "$result" 2>/dev/null
+            and return 0
+            if not command zoxide __check-missing -- "$result"
+                # Preserve errors such as permission denied; do not choose a different path.
+                __zoxide_cd "$result"
+                return $status
+            end
+            # Retry only after an actual failed cd. Keep offline entries in the database.
+            set -a excluded "$result"
+        end
     end
 end
 
