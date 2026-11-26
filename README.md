@@ -146,6 +146,13 @@ and fallback searches discard pending typo work as soon as their existing exact-
 rules make it unnecessary. No candidate is removed by a heuristic or top-N admission
 cutoff. Every execution strategy retains the same lazy exact evidence.
 
+Interactive rows are formatted into a reusable buffer and written individually, so
+each completed row is available to fzf immediately without buffering multiple rows.
+Bare non-interactive queries select the highest-scored directory without sorting the
+entire database. Storage reads are bounded by the existing format limits, and atomic
+writes retain their sync and ownership handling. These execution changes do not alter
+the ranking policy or add candidate filesystem probes.
+
 ### Personal preferences
 
 zoxide records explicit interactive selections and feedback corrections in
@@ -165,7 +172,9 @@ not among the matched database candidates, the command records the query
 preference but reports that no model update occurred. The model is inactive
 until explicit feedback supplies a preference signal, so ordinary queries keep
 the existing lazy comparator cost. Preference lookup and model inference are
-in-process and perform no additional filesystem work.
+in-process and perform no additional filesystem work. Lookup indexes are built only
+for query strings actually requested, rather than duplicating every stored preference
+on opening the file. Saves serialize borrowed entries using the unchanged wire format.
 
 With or without an active model, candidates are first divided into these hard classes:
 

@@ -1,10 +1,13 @@
 #[path = "src/cmd/cmd.rs"]
 mod cmd;
 
-use std::{env, io};
+use std::{env, fs, io, path::Path};
 
 use clap::CommandFactory as _;
-use clap_complete::shells::{Bash, Elvish, Fish, PowerShell, Zsh};
+use clap_complete::{
+    Generator,
+    shells::{Bash, Elvish, Fish, PowerShell, Zsh},
+};
 use clap_complete_fig::Fig;
 use clap_complete_nushell::Nushell;
 use cmd::Cmd;
@@ -13,24 +16,35 @@ fn main() -> io::Result<()> {
     // Since we are generating completions in the package directory, we need to
     // set this so that Cargo doesn't rebuild every time.
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/");
-    println!("cargo:rerun-if-changed=templates/");
-    println!("cargo:rerun-if-changed=tests/");
+    println!("cargo:rerun-if-changed=src/cmd/cmd.rs");
     generate_completions()
 }
 
 fn generate_completions() -> io::Result<()> {
     const BIN_NAME: &str = env!("CARGO_PKG_NAME");
-    const OUT_DIR: &str = "contrib/completions";
     let cmd = &mut Cmd::command();
 
-    clap_complete::generate_to(Bash, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(Elvish, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(Fig, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(Fish, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(Nushell, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(PowerShell, cmd, BIN_NAME, OUT_DIR)?;
-    clap_complete::generate_to(Zsh, cmd, BIN_NAME, OUT_DIR)?;
+    generate_if_changed(Bash, cmd, BIN_NAME)?;
+    generate_if_changed(Elvish, cmd, BIN_NAME)?;
+    generate_if_changed(Fig, cmd, BIN_NAME)?;
+    generate_if_changed(Fish, cmd, BIN_NAME)?;
+    generate_if_changed(Nushell, cmd, BIN_NAME)?;
+    generate_if_changed(PowerShell, cmd, BIN_NAME)?;
+    generate_if_changed(Zsh, cmd, BIN_NAME)?;
 
     Ok(())
+}
+
+fn generate_if_changed(
+    generator: impl Generator,
+    cmd: &mut clap::Command,
+    name: &str,
+) -> io::Result<()> {
+    let path = Path::new("contrib/completions").join(generator.file_name(name));
+    let mut contents = Vec::new();
+    clap_complete::generate(generator, cmd, name, &mut contents);
+    if fs::read(&path).is_ok_and(|existing| existing == contents) {
+        return Ok(());
+    }
+    fs::write(path, contents)
 }

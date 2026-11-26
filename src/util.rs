@@ -111,14 +111,17 @@ impl Fzf {
 
     pub fn spawn(&mut self) -> Result<FzfChild> {
         match self.0.spawn() {
-            Ok(child) => Ok(FzfChild(child)),
+            Ok(child) => Ok(FzfChild { child, row: Vec::with_capacity(256) }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(Self::ERR_FZF_NOT_FOUND),
             Err(e) => Err(e).context("could not launch fzf"),
         }
     }
 }
 
-pub struct FzfChild(Child);
+pub struct FzfChild {
+    child: Child,
+    row: Vec<u8>,
+}
 
 impl FzfChild {
     pub fn write_typo(&mut self, candidate: &TypoMatch<'_>, now: Epoch) -> Result<Option<String>> {
@@ -138,8 +141,10 @@ impl FzfChild {
     }
 
     fn write_row(&mut self, row: impl std::fmt::Display) -> Result<Option<String>> {
-        let handle = self.0.stdin.as_mut().unwrap();
-        match write!(handle, "{row}\0") {
+        self.row.clear();
+        write!(&mut self.row, "{row}\0").context("could not format fzf row")?;
+        let handle = self.child.stdin.as_mut().unwrap();
+        match handle.write_all(&self.row) {
             Ok(()) => Ok(None),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.wait().map(Some),
             Err(e) => Err(e).context("could not write to fzf"),
@@ -148,13 +153,13 @@ impl FzfChild {
 
     pub fn wait(&mut self) -> Result<String> {
         // Drop stdin to prevent deadlock.
-        mem::drop(self.0.stdin.take());
+        mem::drop(self.child.stdin.take());
 
-        let mut stdout = self.0.stdout.take().unwrap();
+        let mut stdout = self.child.stdout.take().unwrap();
         let mut output = String::new();
         stdout.read_to_string(&mut output).context("failed to read from fzf")?;
 
-        let status = self.0.wait().context("wait failed on fzf")?;
+        let status = self.child.wait().context("wait failed on fzf")?;
         match status.code() {
             Some(0) => Ok(output),
             Some(1) => bail!("no match found"),
@@ -164,6 +169,16 @@ impl FzfChild {
             _ => bail!("fzf returned an unknown error"),
         }
     }
+}
+
+/// Read at most `limit + 1` bytes, retaining a sentinel byte for oversized-file validation.
+pub fn read_bounded(path: impl AsRef<Path>, limit: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let bound = limit.saturating_add(1);
+    let capacity = file.metadata().map(|metadata| metadata.len().min(bound)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(usize::try_from(capacity).unwrap_or(0));
+    file.take(bound).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Similar to [`fs::write`], but atomic (best effort on Windows).
@@ -388,3 +403,6 @@ pub fn resolve_path(path: impl AsRef<Path>) -> Result<PathBuf> {
 
     Ok(stack.iter().collect())
 }
+
+#[cfg(test)]
+mod tests;

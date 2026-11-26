@@ -31,6 +31,17 @@ impl<'a> Stream<'a> {
         dirs
     }
 
+    pub fn browse_first(&self, exclude_paths: &[String], now: Epoch) -> Option<&Dir<'_>> {
+        self.db.dirs().iter().filter(|dir| self.accepts(dir, exclude_paths)).min_by(
+            |left, right| {
+                right
+                    .score(now)
+                    .total_cmp(&left.score(now))
+                    .then_with(|| left.path.cmp(&right.path))
+            },
+        )
+    }
+
     pub fn has_match_in_paths(
         &self,
         keywords: &[String],
@@ -203,6 +214,28 @@ impl StreamOptions {
 mod tests {
     use super::*;
 
+    #[test]
+    fn browse_first_agrees_with_full_sort_and_filters() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Database::open_dir(root.path()).unwrap();
+        for (path, rank) in
+            [("/base/z", 10.0), ("/base/a", 10.0), ("/other/top", 1000.0), ("/base/blocked", 99.0)]
+        {
+            db.add_unchecked(path, rank, 1);
+        }
+        for exclusions in
+            [vec![], vec!["/base/a".to_owned()], vec!["/base/a".to_owned(), "/base/z".to_owned()]]
+        {
+            let stream = Stream::new(
+                &mut db,
+                StreamOptions::new(1)
+                    .with_base_dir(Some("/base".to_owned()))
+                    .with_exclude(vec![Pattern::new("*/blocked").unwrap()]),
+            );
+            let expected =
+                stream.browse_matches(&exclusions, 1).first().map(|dir| dir.path.as_ref());
+            assert_eq!(stream.browse_first(&exclusions, 1).map(|dir| dir.path.as_ref()), expected);
+        }
     }
 
     #[test]

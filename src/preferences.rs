@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
 use anyhow::{Context, Result};
 use bincode::Options;
@@ -28,6 +28,20 @@ struct PreferenceFile {
     model_weights: Vec<f64>,
 }
 
+#[derive(Serialize)]
+struct BorrowedPreferenceFile<'a> {
+    version: u32,
+    entries: &'a [PreferenceEntry],
+    model_bias: f64,
+    model_weights: &'a [f64],
+}
+
+#[derive(Debug, Default)]
+struct QueryPreferences {
+    paths: HashMap<String, (u32, Epoch)>,
+    entry_count: usize,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct LegacyPreferenceFile {
     version: u32,
@@ -43,7 +57,7 @@ struct LegacyPreferenceFile {
 pub struct PreferenceStore {
     path: PathBuf,
     entries: Vec<PreferenceEntry>,
-    index: HashMap<String, HashMap<String, (u32, Epoch)>>,
+    index: RefCell<HashMap<String, QueryPreferences>>,
     model: PathRankModel,
     dirty: bool,
 }
@@ -51,7 +65,7 @@ pub struct PreferenceStore {
 impl PreferenceStore {
     pub fn open() -> Result<Self> {
         let path = config::data_dir()?.join("preferences.zo");
-        let (entries, model) = match std::fs::read(&path) {
+        let (entries, model) = match util::read_bounded(&path, MAX_FILE_SIZE) {
             Ok(bytes) => deserialize(&bytes).unwrap_or_default(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 (Vec::new(), PathRankModel::default())
@@ -61,7 +75,7 @@ impl PreferenceStore {
                     .with_context(|| format!("could not read preferences: {}", path.display()));
             }
         };
-        Ok(Self { path, index: build_index(&entries), entries, model, dirty: false })
+        Ok(Self { path, index: RefCell::default(), entries, model, dirty: false })
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -80,7 +94,20 @@ impl PreferenceStore {
     }
 
     pub(crate) fn preference_normalized(&self, query: &str, path: &str) -> Option<(u32, Epoch)> {
-        self.index.get(query)?.get(path).copied()
+        self.ensure_query_index(query);
+        self.index.borrow().get(query)?.paths.get(path).copied()
+    }
+
+    fn ensure_query_index(&self, query: &str) {
+        if self.index.borrow().contains_key(query) {
+            return;
+        }
+        let mut preferences = QueryPreferences::default();
+        for entry in self.entries.iter().filter(|entry| entry.query == query) {
+            preferences.paths.insert(entry.path.clone(), (entry.uses, entry.last_used));
+            preferences.entry_count += 1;
+        }
+        self.index.borrow_mut().insert(query.to_owned(), preferences);
     }
 
     pub fn record(&mut self, query: &str, path: &str, now: Epoch) {
@@ -88,6 +115,7 @@ impl PreferenceStore {
         if query.is_empty() || path.is_empty() {
             return;
         }
+        self.ensure_query_index(&query);
 
         let uses = if let Some(entry) =
             self.entries.iter_mut().find(|entry| entry.query == query && entry.path == path)
@@ -102,9 +130,15 @@ impl PreferenceStore {
                 uses: 1,
                 last_used: now,
             });
+            self.index.get_mut().get_mut(&query).unwrap().entry_count += 1;
             1
         };
-        self.index.entry(query.clone()).or_default().insert(path.to_owned(), (uses, now));
+        let paths = &mut self.index.get_mut().get_mut(&query).unwrap().paths;
+        if let Some(preference) = paths.get_mut(path) {
+            *preference = (uses, now);
+        } else {
+            paths.insert(path.to_owned(), (uses, now));
+        }
 
         self.prune_query(&query);
         self.prune_total();
@@ -131,6 +165,9 @@ impl PreferenceStore {
     }
 
     fn prune_query(&mut self, query: &str) {
+        if self.index.get_mut().get(query).unwrap().entry_count <= MAX_PATHS_PER_QUERY {
+            return;
+        }
         let mut indices = self
             .entries
             .iter()
@@ -168,19 +205,8 @@ impl PreferenceStore {
     }
 
     fn rebuild_index(&mut self) {
-        self.index = build_index(&self.entries);
+        self.index.get_mut().clear();
     }
-}
-
-fn build_index(entries: &[PreferenceEntry]) -> HashMap<String, HashMap<String, (u32, Epoch)>> {
-    let mut index = HashMap::new();
-    for entry in entries {
-        index
-            .entry(entry.query.clone())
-            .or_insert_with(HashMap::new)
-            .insert(entry.path.clone(), (entry.uses, entry.last_used));
-    }
-    index
 }
 
 pub(crate) fn normalize_query(query: &str) -> String {
@@ -190,11 +216,11 @@ pub(crate) fn normalize_query(query: &str) -> String {
 fn serialize(entries: &[PreferenceEntry], model: PathRankModel) -> Result<Vec<u8>> {
     bincode::options()
         .with_fixint_encoding()
-        .serialize(&PreferenceFile {
+        .serialize(&BorrowedPreferenceFile {
             version: VERSION,
-            entries: entries.to_vec(),
+            entries,
             model_bias: model.bias,
-            model_weights: model.weights.to_vec(),
+            model_weights: &model.weights,
         })
         .context("could not serialize path preferences")
 }
@@ -227,11 +253,129 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn borrowed_serialization_is_byte_identical_to_owned_format() {
+        let entries = vec![PreferenceEntry {
+            query: "app launcher".to_owned(),
+            path: "/home/\u{e9}l\u{e9}phant".to_owned(),
+            uses: 9,
+            last_used: 123,
+        }];
+        let model = PathRankModel::baseline();
+        let expected = bincode::options()
+            .with_fixint_encoding()
+            .serialize(&PreferenceFile {
+                version: VERSION,
+                entries: entries.clone(),
+                model_bias: model.bias,
+                model_weights: model.weights.to_vec(),
+            })
+            .unwrap();
+        assert_eq!(serialize(&entries, model).unwrap(), expected);
+    }
+
+    #[test]
+    fn lazy_query_index_counts_duplicate_entries_and_invalidates_after_pruning() {
+        let mut store = PreferenceStore {
+            path: Path::new("/tmp/preferences").to_owned(),
+            entries: vec![
+                PreferenceEntry {
+                    query: "app".to_owned(),
+                    path: "/duplicate".to_owned(),
+                    uses: 1,
+                    last_used: 1,
+                },
+                PreferenceEntry {
+                    query: "app".to_owned(),
+                    path: "/duplicate".to_owned(),
+                    uses: 2,
+                    last_used: 2,
+                },
+                PreferenceEntry {
+                    query: "other".to_owned(),
+                    path: "/other".to_owned(),
+                    uses: 3,
+                    last_used: 3,
+                },
+            ],
+            index: RefCell::default(),
+            model: PathRankModel::default(),
+            dirty: false,
+        };
+        assert!(store.index.borrow().is_empty());
+        assert_eq!(store.preference_normalized("app", "/duplicate"), Some((2, 2)));
+        assert_eq!(store.index.borrow().len(), 1);
+        assert_eq!(store.index.borrow()["app"].entry_count, 2);
+        store.record("app", "/duplicate", 9);
+        assert_eq!(store.preference_normalized("app", "/duplicate"), Some((2, 9)));
+        for i in 0..20 {
+            store.record("app", &format!("/path/{i}"), 10 + i);
+        }
+        assert!(
+            store.entries.iter().filter(|entry| entry.query == "app").count()
+                <= MAX_PATHS_PER_QUERY
+        );
+        assert_eq!(store.preference_normalized("app", "/path/19"), Some((1, 29)));
+        assert_eq!(store.preference_normalized("other", "/other"), Some((3, 3)));
+        for i in 0..20 {
+            let path = format!("/path/{i}");
+            let expected = store
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| entry.query == "app" && entry.path == path)
+                .map(|entry| (entry.uses, entry.last_used));
+            assert_eq!(store.preference_normalized("app", &path), expected);
+        }
+    }
+
+    #[test]
+    fn final_policy_top_k_agrees_with_full_sort_with_or_without_model() {
+        use crate::db::{Database, Stream, StreamOptions};
+        use crate::ranking::PathRanker;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Database::open_dir(root.path()).unwrap();
+        for i in 0..300 {
+            db.add_unchecked(format!("/audit/project{i:03}/applications"), (i % 11) as f64, 1);
+        }
+        let mut store = PreferenceStore {
+            path: root.path().join("preferences.zo"),
+            entries: Vec::new(),
+            index: RefCell::default(),
+            model: PathRankModel::default(),
+            dirty: false,
+        };
+        let keywords = vec!["app".to_owned()];
+        for model in [PathRankModel::default(), PathRankModel::baseline()] {
+            store.model = model;
+            for preference in [false, true] {
+                if preference {
+                    store.record("app", "/audit/project299/applications", 10);
+                }
+                let ranker = PathRanker::new(&store, &keywords, 10);
+                let mut stream = Stream::new(&mut db, StreamOptions::new(10));
+                let candidates = stream.path_matches(&keywords, &[], 10, false);
+                let full = ranker.sort(candidates.clone());
+                for limit in [1, 2, 5, 256, 300, 301] {
+                    let mut best = Vec::new();
+                    for candidate in candidates.iter().rev().cloned() {
+                        ranker.retain_best(&mut best, candidate, limit);
+                    }
+                    assert_eq!(
+                        best.iter().map(|m| &m.candidate.dir.path).collect::<Vec<_>>(),
+                        full.iter().take(limit).map(|m| &m.candidate.dir.path).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn query_keys_are_case_and_whitespace_insensitive() {
         let mut store = PreferenceStore {
             path: Path::new("/tmp/preferences").to_owned(),
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: RefCell::default(),
             model: PathRankModel::default(),
             dirty: false,
         };
@@ -244,7 +388,7 @@ mod tests {
         let mut store = PreferenceStore {
             path: Path::new("/tmp/preferences").to_owned(),
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: RefCell::default(),
             model: PathRankModel::default(),
             dirty: false,
         };
@@ -258,7 +402,7 @@ mod tests {
         let mut store = PreferenceStore {
             path: Path::new("/tmp/preferences").to_owned(),
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: RefCell::default(),
             model: PathRankModel::default(),
             dirty: false,
         };

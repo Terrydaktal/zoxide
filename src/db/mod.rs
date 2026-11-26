@@ -26,6 +26,7 @@ pub struct Database {
 
 impl Database {
     const VERSION: u32 = 3;
+    const MAX_SIZE: u64 = 32 << 20;
 
     pub fn open() -> Result<Self> {
         let data_dir = config::data_dir()?;
@@ -37,7 +38,7 @@ impl Database {
         let path = data_dir.join("db.zo");
         let path = fs::canonicalize(&path).unwrap_or(path);
 
-        match fs::read(&path) {
+        match util::read_bounded(&path, Self::MAX_SIZE + size_of::<u32>() as u64) {
             Ok(bytes) => Self::try_new(path, bytes, |bytes| Self::deserialize(bytes), false),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Create data directory, but don't create any file yet. The file will be
@@ -59,7 +60,11 @@ impl Database {
             return Ok(());
         }
 
-        let bytes = Self::serialize(self.dirs())?;
+        let capacity = self
+            .borrow_bytes()
+            .len()
+            .min(16_usize.saturating_add(self.dirs().len().saturating_mul(128)));
+        let bytes = Self::serialize(self.dirs(), capacity)?;
         util::write(self.borrow_path(), bytes).context("could not write to database")?;
         self.with_dirty_mut(|dirty| *dirty = false);
 
@@ -190,12 +195,15 @@ impl Database {
         self.borrow_dirs()
     }
 
-    fn serialize(dirs: &[Dir<'_>]) -> Result<Vec<u8>> {
+    fn serialize(dirs: &[Dir<'_>], capacity: usize) -> Result<Vec<u8>> {
         (|| -> bincode::Result<_> {
-            // Preallocate buffer with combined size of sections.
-            let buffer_size =
-                bincode::serialized_size(&Self::VERSION)? + bincode::serialized_size(&dirs)?;
-            let mut buffer = Vec::with_capacity(buffer_size as usize);
+            // Reuse the previous file size as a hint; growing databases can reallocate.
+            let capacity = if capacity == 0 {
+                16_usize.saturating_add(dirs.len().saturating_mul(64))
+            } else {
+                capacity
+            };
+            let mut buffer = Vec::with_capacity(capacity);
 
             // Serialize sections into buffer.
             bincode::serialize_into(&mut buffer, &Self::VERSION)?;
@@ -209,8 +217,8 @@ impl Database {
     fn deserialize(bytes: &[u8]) -> Result<Vec<Dir<'_>>> {
         // Assume a maximum size for the database. This prevents bincode from throwing
         // strange errors when it encounters invalid data.
-        const MAX_SIZE: u64 = 32 << 20; // 32 MiB
-        let deserializer = &mut bincode::options().with_fixint_encoding().with_limit(MAX_SIZE);
+        let deserializer =
+            &mut bincode::options().with_fixint_encoding().with_limit(Self::MAX_SIZE);
 
         // Split bytes into sections.
         let version_size = deserializer.serialized_size(&Self::VERSION).unwrap() as _;
@@ -237,6 +245,23 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_hints_do_not_change_serialized_database_bytes() {
+        let dirs = vec![Dir {
+            path: "/home/\u{e9}l\u{e9}phant/with space".into(),
+            rank: 123.5,
+            last_accessed: 99,
+        }];
+        let mut expected = Vec::new();
+        bincode::serialize_into(&mut expected, &Database::VERSION).unwrap();
+        bincode::serialize_into(&mut expected, &dirs).unwrap();
+        for capacity in [0, 1, expected.len(), 1024] {
+            let bytes = Database::serialize(&dirs, capacity).unwrap();
+            assert_eq!(bytes, expected);
+            assert_eq!(Database::deserialize(&bytes).unwrap()[0].path, dirs[0].path);
+        }
+    }
 
     #[test]
     fn add() {

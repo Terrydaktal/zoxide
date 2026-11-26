@@ -43,6 +43,13 @@ impl Query {
     }
 
     fn query_browse(&self, stream: &Stream, now: Epoch) -> Result<Option<String>> {
+        if !self.interactive && !self.list {
+            let candidate = stream.browse_first(&self.exclude, now).context("no match found")?;
+            let display =
+                if self.score { candidate.display().with_score(now) } else { candidate.display() };
+            writeln!(io::stdout().lock(), "{display}").pipe_exit("stdout")?;
+            return Ok(Some(candidate.path.to_string()));
+        }
         let candidates = stream.browse_matches(&self.exclude, now);
         if self.interactive {
             let mut fzf = Self::get_fzf()?;
